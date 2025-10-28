@@ -1,0 +1,198 @@
+# ============================================================================
+# waldur-site-agent Configuration File for OpenStack Plugin
+# ============================================================================
+# This file configures the waldur-site-agent to synchronize users between
+# Waldur and OpenStack Keystone.
+#
+# Usage:
+#   waldur-site-agent run --mode event-process --config this-file.yaml
+#
+# Modes available:
+#   - event-process: Real-time synchronization via STOMP events (recommended)
+#   - membership-sync: Periodic polling synchronization
+#   - order-process: Handle resource creation/deletion
+#   - report: Push usage reports to Waldur
+# ============================================================================
+
+# Global settings (optional)
+sentry_dsn: ""  # Leave empty to disable Sentry error tracking
+timezone: "UTC"  # Timezone for logs and timestamps
+
+# ============================================================================
+# OFFERINGS: List of Waldur offerings managed by this agent
+# ============================================================================
+# Each offering represents a service (OpenStack cloud, SLURM cluster, etc.)
+# The agent processes ALL offerings in this list
+# ============================================================================
+
+offerings:
+  # ==========================================================================
+  # OpenStack Cloud Offering
+  # ==========================================================================
+  - # ----------------------------------------------------------------------
+    # Waldur API Connection
+    # ----------------------------------------------------------------------
+    # URL of your Waldur instance API
+    waldur_api_url: "https://waldur.example.com/api"
+
+    # API token for authentication (get from Waldur UI: Profile → API tokens)
+    # SECURITY: Use environment variable substitution or external secrets
+    waldur_api_token: "${WALDUR_API_TOKEN}"
+
+    # UUID of the offering in Waldur (get from Waldur UI: Provider → Offerings)
+    waldur_offering_uuid: "your-openstack-offering-uuid-here"
+
+    # ----------------------------------------------------------------------
+    # Backend Type and Configuration
+    # ----------------------------------------------------------------------
+    # Backend type (must match the entry-point name in pyproject.toml)
+    backend_type: "openstack"
+
+    # Backend-specific settings passed to OpenStackBackend.__init__()
+    backend_settings:
+      # === OpenStack Keystone Authentication ===
+      auth_url: "https://keystone.example.com:5000/v3"
+      username: "admin"
+      password: "${OPENSTACK_PASSWORD}"  # Use env var for security
+      project_name: "admin"
+      domain_name: "Default"
+      user_domain_name: "Default"  # Optional, defaults to domain_name
+      project_domain_name: "Default"  # Optional, defaults to domain_name
+      region_name: "RegionOne"  # Optional
+      interface: "public"  # Options: public, internal, admin
+      verify_ssl: true  # Set to false for self-signed certs (dev only)
+
+      # === User Management Settings ===
+      default_role: "_member_"  # Default role assigned to users in projects
+      create_users_if_not_exist: true  # Auto-create users in Keystone
+      sync_user_emails: true  # Sync email addresses from Waldur to Keystone
+      user_enabled_by_default: true  # Enable users when creating them
+
+      # === Retry Settings ===
+      max_retry_attempts: 3  # Retry failed operations
+      retry_delay_seconds: 5  # Delay between retries
+
+    # ----------------------------------------------------------------------
+    # Backend Selection per Function
+    # ----------------------------------------------------------------------
+    # Different backends can handle different functions for the same offering
+    # Use the same backend name for all if using a single backend
+
+    # Backend for handling resource creation/deletion (projects, allocations)
+    order_processing_backend: "openstack"
+
+    # Backend for syncing users between Waldur and OpenStack (MAIN FEATURE)
+    membership_sync_backend: "openstack"
+
+    # Backend for collecting usage metrics (optional for Keystone-only)
+    reporting_backend: "openstack"
+
+    # Backend for username generation (optional, uses default if not specified)
+    # username_management_backend: "base"
+
+    # ----------------------------------------------------------------------
+    # Resource Components (for reporting backend)
+    # ----------------------------------------------------------------------
+    # Define what resources to track and report
+    # For Keystone-only integration, this can be minimal or empty
+    backend_components:
+      # Example: Track vCPU usage (if integrating with Nova)
+      vcpu:
+        accounting_type: "usage"  # "usage" or "limit"
+        measured_unit: "hours"  # Unit of measurement
+
+      # Example: Track RAM usage (if integrating with Nova)
+      ram:
+        accounting_type: "usage"
+        measured_unit: "GB"
+
+    # ----------------------------------------------------------------------
+    # Event Processing Configuration (for event-process mode)
+    # ----------------------------------------------------------------------
+    # Enable STOMP for real-time event-driven synchronization
+    stomp_enabled: true
+    stomp_host: "waldur.example.com"  # STOMP broker hostname
+    stomp_port: 61613  # Standard STOMP port
+    stomp_use_tls: true  # Use TLS for STOMP connection
+    stomp_username: "agent"  # STOMP username
+    stomp_password: "${STOMP_PASSWORD}"  # STOMP password from env var
+    stomp_vhost: "/"  # STOMP virtual host
+
+    # Optional: MQTT configuration (alternative to STOMP)
+    mqtt_enabled: false
+    # mqtt_host: "waldur.example.com"
+    # mqtt_port: 1883
+    # mqtt_username: "agent"
+    # mqtt_password: "${MQTT_PASSWORD}"
+
+    # ----------------------------------------------------------------------
+    # Additional Options
+    # ----------------------------------------------------------------------
+    # Enable resource import from backend to Waldur
+    resource_import_enabled: false
+
+    # Verify SSL certificates for Waldur API
+    waldur_api_verify_ssl: true
+
+# ============================================================================
+# EXAMPLE: Multiple Offerings
+# ============================================================================
+# You can configure multiple offerings in the same agent instance
+# The agent will process all of them sequentially
+# ============================================================================
+
+  # # Example: Second OpenStack cloud
+  # - waldur_api_url: "https://waldur.example.com/api"
+  #   waldur_api_token: "${WALDUR_API_TOKEN}"
+  #   waldur_offering_uuid: "second-openstack-offering-uuid"
+  #   backend_type: "openstack"
+  #   backend_settings:
+  #     auth_url: "https://keystone2.example.com:5000/v3"
+  #     username: "admin"
+  #     password: "${OPENSTACK_PASSWORD_2}"
+  #     # ... other settings ...
+  #   membership_sync_backend: "openstack"
+  #   stomp_enabled: true
+  #   # ... STOMP settings ...
+
+  # # Example: SLURM cluster alongside OpenStack
+  # - waldur_api_url: "https://waldur.example.com/api"
+  #   waldur_api_token: "${WALDUR_API_TOKEN}"
+  #   waldur_offering_uuid: "slurm-cluster-uuid"
+  #   backend_type: "slurm"
+  #   backend_settings:
+  #     allocation_prefix: "alloc_"
+  #     # ... SLURM-specific settings ...
+  #   membership_sync_backend: "slurm"
+  #   reporting_backend: "slurm"
+  #   stomp_enabled: true
+
+# ============================================================================
+# ENVIRONMENT VARIABLES
+# ============================================================================
+# For security, use environment variables for sensitive data:
+#
+# export WALDUR_API_TOKEN="your-waldur-api-token"
+# export OPENSTACK_PASSWORD="your-openstack-admin-password"
+# export STOMP_PASSWORD="your-stomp-password"
+#
+# The agent will substitute ${VAR_NAME} with environment variable values
+# ============================================================================
+
+# ============================================================================
+# RUNNING THE AGENT
+# ============================================================================
+#
+# Event processing mode (real-time, recommended):
+#   waldur-site-agent run --mode event-process --config this-file.yaml
+#
+# Membership sync mode (periodic polling):
+#   waldur-site-agent run --mode membership-sync --config this-file.yaml
+#
+# Order processing mode (handle resource creation):
+#   waldur-site-agent run --mode order-process --config this-file.yaml
+#
+# Combined with cron for backup sync (run every hour):
+#   0 * * * * waldur-site-agent run --mode membership-sync --config /etc/waldur/config.yaml
+#
+# ============================================================================
