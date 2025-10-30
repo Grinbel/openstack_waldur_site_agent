@@ -71,21 +71,36 @@ Plugin OpenStack pour [waldur-site-agent](https://github.com/waldur/waldur-site-
 
 ### Installation locale (développement)
 
+⚠️ **Note importante** : Le plugin est un package **séparé** de waldur-site-agent. Vous n'avez PAS besoin d'installer waldur-site-agent localement pour développer le plugin.
+
 ```bash
-# Cloner le dépôt
+# Cloner le dépôt du plugin
 git clone <repository-url>
 cd owsa-agent
 
-# Installer le plugin
-pip install -e .
+# Créer un environnement virtuel (recommandé)
+uv venv
+source .venv/bin/activate  # ou: .venv\Scripts\activate sur Windows
 
-# Ou avec uv
+# Installer le plugin en mode éditable
 uv pip install -e .
+
+# Vérifier que le plugin est découvert
+python -c "from importlib.metadata import entry_points; \
+  eps = list(entry_points(group='waldur_site_agent.backends')); \
+  print([ep.name for ep in eps if ep.name == 'openstack'])"
+# Devrait afficher: ['openstack']
+```
+
+Pour tester localement, vous aurez besoin de waldur-site-agent:
+```bash
+# Dans le même venv
+uv pip install git+https://github.com/waldur/waldur-site-agent.git@main
 ```
 
 ### Installation sur Kubernetes/k3s
 
-Voir la section [Déploiement Kubernetes](#déploiement-kuberneteskubernetes-k3s).
+Voir la section [Déploiement Kubernetes](#-déploiement-kuberneteskubernetes-k3s).
 
 ## ⚙️ Configuration
 
@@ -165,31 +180,47 @@ Utile pour :
 ### Déploiement rapide
 
 ```bash
-# 1. Créer le namespace
+# 1. Builder l'image Docker
+cd /home/ahcene/work/owsa-agent
+docker build -t waldur-site-agent-openstack:0.1.0 .
+
+# 2. Charger l'image dans k3s
+docker save waldur-site-agent-openstack:0.1.0 | sudo k3s ctr images import -
+
+# 3. Créer le namespace
 kubectl create namespace waldur-agent
 
-# 2. Créer les secrets
+# 4. Créer les secrets
 kubectl create secret generic waldur-agent-secrets \
   --from-literal=WALDUR_API_TOKEN='your-waldur-token' \
   --from-literal=OPENSTACK_PASSWORD='your-openstack-password' \
   --from-literal=STOMP_PASSWORD='your-stomp-password' \
   -n waldur-agent
 
-# 3. Éditer la ConfigMap avec vos valeurs
+# 5. Éditer la ConfigMap avec vos valeurs
 vim kubernetes/configmap.yaml
 # Remplacer:
 # - waldur.example.com → votre Waldur
 # - keystone.example.com → votre OpenStack
 # - your-openstack-offering-uuid-here → UUID réel
 
-# 4. Appliquer les manifests
+# 6. Appliquer la ConfigMap
 kubectl apply -f kubernetes/configmap.yaml
+
+# 7. 🎯 ÉTAPE CRITIQUE : Setup initial (UNE FOIS)
+kubectl apply -f kubernetes/setup-job.yaml
+kubectl logs -f job/waldur-load-components -n waldur-agent
+# Attendre "Complete" avant de continuer
+
+# 8. Déployer l'agent principal
 kubectl apply -f kubernetes/deployment.yaml
 
-# 5. Vérifier le déploiement
+# 9. Vérifier le déploiement
 kubectl get pods -n waldur-agent
 kubectl logs -f deployment/waldur-site-agent-openstack -n waldur-agent
 ```
+
+**⚠️ Important** : Le Job `waldur-load-components` (étape 7) configure l'offering dans Waldur avec les composants définis (cpu, ram, etc.). Il DOIT être exécuté avec succès avant de déployer l'agent.
 
 ### Architecture du déploiement
 

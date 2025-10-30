@@ -1,0 +1,97 @@
+# ============================================================================
+# Configuration de test pour waldur-site-agent + plugin OpenStack
+# ============================================================================
+# Ce fichier utilise les variables d'environnement définies dans test.env
+# ============================================================================
+
+offerings:
+  - # ========================================================================
+    # WALDUR - Connexion à votre instance
+    # ========================================================================
+    waldur_api_url: "${WALDUR_API_URL}"
+    waldur_api_token: "${WALDUR_API_TOKEN}"
+    waldur_offering_uuid: "${WALDUR_OFFERING_UUID}"
+
+    # ========================================================================
+    # BACKEND - Configuration du plugin OpenStack
+    # ========================================================================
+    backend_type: "openstack"
+
+    backend_settings:
+      # Keystone authentication
+      auth_url: "${OPENSTACK_AUTH_URL}"
+      username: "${OPENSTACK_USERNAME}"
+      password: "${OPENSTACK_PASSWORD}"
+      project_name: "${OPENSTACK_PROJECT_NAME}"
+      user_domain_name: "${OPENSTACK_USER_DOMAIN_NAME}"
+      project_domain_name: "${OPENSTACK_PROJECT_DOMAIN_NAME}"
+
+      # Plugin behavior
+      default_role: "${OPENSTACK_DEFAULT_ROLE}"
+      create_users_if_not_exist: ${OPENSTACK_CREATE_USERS}
+      sync_user_emails: ${OPENSTACK_SYNC_EMAILS}
+      verify_ssl: ${OPENSTACK_VERIFY_SSL}
+
+    # ========================================================================
+    # BACKEND COMPONENTS - Définition des ressources (cpu, ram, etc.)
+    # ========================================================================
+    backend_components:
+      cpu:
+        type: "cpu"
+        name: "CPU"
+        measured_unit: "cores"
+        description: "Number of CPU cores"
+      ram:
+        type: "ram"
+        name: "RAM"
+        measured_unit: "GB"
+        description: "Amount of RAM in gigabytes"
+      storage:
+        type: "storage"
+        name: "Storage"
+        measured_unit: "GB"
+        description: "Storage capacity in gigabytes"
+
+    # ========================================================================
+    # BACKEND ASSIGNMENT - Quelles fonctions le backend gère
+    # ========================================================================
+    membership_sync_backend: "openstack"     # Sync users
+    order_processing_backend: "openstack"    # Create/delete resources
+    # reporting_backend: "openstack"         # Reporting (pas encore implémenté)
+    # username_management_backend: "openstack"  # Username generation (pas encore implémenté)
+
+    # ========================================================================
+    # STOMP - Pour event-process mode (temps réel)
+    # ========================================================================
+    # DÉCOMMENTEZ pour tester en mode event-process
+    # Nécessite RabbitMQ accessible depuis votre machine
+
+    # stomp_enabled: true
+    # stomp_host: "${STOMP_HOST}"
+    # stomp_port: ${STOMP_PORT}
+    # stomp_username: "${STOMP_USERNAME}"
+    # stomp_password: "${STOMP_PASSWORD}"
+    # stomp_virtual_host: "/"
+    # stomp_exchange: "waldur-events"
+    # stomp_heartbeat: 60000
+
+# ============================================================================
+# NOTES D'UTILISATION
+# ============================================================================
+#
+# MODE 1: membership-sync (RECOMMANDÉ pour débuter)
+#   - Polling périodique des utilisateurs
+#   - Pas besoin de STOMP
+#   - Commande: waldur-site-agent run --mode membership-sync --config test-config.yaml
+#
+# MODE 2: event-process (temps réel)
+#   - Écoute les événements STOMP en temps réel
+#   - Nécessite RabbitMQ accessible
+#   - Décommenter la section stomp_* ci-dessus
+#   - Commande: waldur-site-agent run --mode event-process --config test-config.yaml
+#
+# MODE 3: order-process (gestion des ressources)
+#   - Polling périodique des ordres
+#   - Commande: waldur-site-agent run --mode order-process --config test-config.yaml
+#
+# ============================================================================
