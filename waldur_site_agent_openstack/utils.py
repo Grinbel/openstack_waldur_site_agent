@@ -39,6 +39,8 @@ def retry_on_exception(
 ) -> Callable:
     """
     Decorator to retry a function on exception with exponential backoff.
+    (Meaning that the retry process will wait more and more after each failure to prevent
+    the retry from causing more damage.)
 
     Args:
         max_attempts: Maximum number of retry attempts
@@ -68,7 +70,7 @@ def retry_on_exception(
                     last_exception = e
                     if attempt == max_attempts:
                         logger.error(
-                            f"Function {func.__name__} failed after {max_attempts} attempts: {e}"
+                                f"Function {func.__name__} failed after max attempts: {max_attempts} attempts: {e}"
                         )
                         raise
 
@@ -122,14 +124,14 @@ def sanitize_for_openstack(name: str) -> str:
 
     # Ensure it's not empty
     if not sanitized:
-        sanitized = "unnamed"
+        sanitized = "sanitizer_default_name"
 
     return sanitized
 
 
 def validate_backend_id(backend_id: str, resource_type: str = "resource") -> bool:
     """
-    Validate a backend ID format.
+    Valider un format de backend ID.
 
     Args:
         backend_id: The backend ID to validate
@@ -142,7 +144,7 @@ def validate_backend_id(backend_id: str, resource_type: str = "resource") -> boo
         ValueError: If backend_id is invalid
     """
     if not backend_id:
-        raise ValueError(f"{resource_type} backend_id cannot be empty")
+        raise ValueError(f"Backend ID validation ressource: {resource_type} backend_id cannot be empty")
 
     if not isinstance(backend_id, str):
         raise ValueError(f"{resource_type} backend_id must be a string")
@@ -174,7 +176,7 @@ def format_openstack_error(exception: Exception) -> str:
     if hasattr(exception, 'details'):
         details = getattr(exception, 'details')
         if details:
-            error_msg = f"{error_msg} - Details: {details}"
+            error_msg = f"\nERROR MESSAGE{error_msg}\nDETAILS: {details}"
 
     return error_msg
 
@@ -204,6 +206,7 @@ def get_safe_dict_value(data: dict, *keys: str, default: Any = None) -> Any:
             current = current[key]
         else:
             return default
+    # en attendant de voir l'usage r√el.
     return current
 
 
@@ -228,7 +231,7 @@ class OpenStackConnectionTester:
         Test if Keystone endpoint is reachable.
 
         Returns:
-            Tuple of (success, message)
+            Tuple of (success, message de feedback/erreur)
         """
         import requests
 
@@ -237,20 +240,22 @@ class OpenStackConnectionTester:
             response = requests.get(
                 self.config.auth_url,
                 timeout=10,
-                verify=self.config.verify_ssl
+                verify=self.config.verify_ssl # normalement true par defaut
             )
 
-            if response.status_code < 500:
-                return True, f"Keystone is reachable (HTTP {response.status_code})"
+            if response.status_code == 200:
+                return True, f"Keystone reachable \nHTTP RESPONSE CODE: {response.status_code})"
+            elif response.status_code < 500:
+                return True, f"Keystone maybe reachable \nHTTP RESPONSE CODE: {response.status_code}"
             else:
-                return False, f"Keystone returned error (HTTP {response.status_code})"
+                return False, f"Keystone returned error \nHTTP RESPONSE CODE: {response.status_code})"
 
         except requests.exceptions.ConnectionError as e:
-            return False, f"Cannot connect to Keystone: {e}"
+            return False, f"Raised exception in test_keystone_reachability func.\nCannot connect to Keystone: {e}"
         except requests.exceptions.Timeout:
-            return False, "Connection to Keystone timed out"
+            return False, "Raised exception in test_keystone_reachability.\nConnection to Keystone timed out"
         except Exception as e:
-            return False, f"Unexpected error testing Keystone: {e}"
+            return False, f"Raised exception in test_keystone_reachability.\nUnexpected error testing Keystone: {e}"
 
     def test_authentication(self, client) -> tuple[bool, str]:
         """
@@ -265,11 +270,11 @@ class OpenStackConnectionTester:
         try:
             token = client.get_token()
             if token:
-                return True, "Authentication successful"
+                return True, f"Token returned, Authentication successful.\nToken:{token}"
             else:
                 return False, "Authentication returned no token"
         except Exception as e:
-            return False, f"Authentication failed: {format_openstack_error(e)}"
+            return False, f"Authentication failed in func test_authentication:\n{format_openstack_error(e)}"
 
     def run_full_diagnostics(self, client) -> dict[str, Any]:
         """

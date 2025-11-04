@@ -5,7 +5,7 @@ This module handles backend_settings dictionary passed by waldur-site-agent.
 The backend receives its configuration from the agent's YAML config file.
 
 Configuration Flow:
-    waldur-site-agent-config.yaml
+    waldur-site-agent-config.yaml (provided file test-config.yaml)
     └── offerings[].backend_settings  # Dict passed to __init__
         └── OpenStackConfig.from_dict(backend_settings)
 """
@@ -46,11 +46,11 @@ class OpenStackConfig:
     # Optional authentication settings (with defaults)
     project_name: str = "admin"
     domain_name: str = "Default"
-    user_domain_name: Optional[str] = None
-    project_domain_name: Optional[str] = None
+    user_domain_name: Optional[str] = "Default"
+    project_domain_name: Optional[str] = "Default"
     region_name: Optional[str] = None
     interface: str = "public"
-    verify_ssl: bool = True
+    verify_ssl: bool = True # to overwrite if needed with your own config file. 
 
     # User management settings
     default_role: str = "_member_"
@@ -59,7 +59,7 @@ class OpenStackConfig:
     user_enabled_by_default: bool = True
 
     # Retry settings
-    max_retry_attempts: int = 3
+    max_retry_attempts: int = 2
     retry_delay_seconds: int = 5
 
     def __post_init__(self):
@@ -77,7 +77,7 @@ class OpenStackConfig:
         This is the main initialization method called by the backend.
 
         Args:
-            backend_settings: Dictionary from waldur-site-agent config
+            backend_settings: Dictionary "backend_settings" entry from waldur-site-agent config file
 
         Returns:
             OpenStackConfig instance
@@ -116,8 +116,9 @@ class OpenStackConfig:
         """
         # Validate URL format
         if not self.auth_url.startswith(("http://", "https://")):
-            raise ValueError(f"Invalid auth_url format: {self.auth_url}")
-
+            raise ValueError(
+                f"Invalid auth_url format: {self.auth_url}.")
+                "Please check your auth_url in config or env file and try again" 
         # Validate credentials are not empty
         if not self.username or not self.password:
             raise ValueError("Username and password cannot be empty")
