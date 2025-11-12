@@ -88,11 +88,11 @@ class OpenStackBackend(BaseBackend):
             # Try to get authentication token
             token = self.client.get_token()
             if token:
-                logger.debug("✓ Keystone ping successful")
+                logger.debug("✓ Keystone ping successful, token obtained youpi")
                 return True
             return False
         except Exception as err:
-            logger.error(f"Keystone ping failed: {err}")
+            logger.error(f"Keystone ping failed: {err} Ooups!")
             if raise_exception:
                 raise BackendError(f"Cannot connect to Keystone: {err}") from err
             return False
@@ -168,7 +168,7 @@ class OpenStackBackend(BaseBackend):
         """
         List available resource components.
 
-        For Keystone-only backend, we don't track usage components.
+        We don't track usage components.
         If integrating with Nova/Cinder, this would return ["vcpu", "ram", "storage"].
 
         Returns:
@@ -180,7 +180,7 @@ class OpenStackBackend(BaseBackend):
         logger.debug(f"Available components: {components}")
         return components
 
-    # ========================================================================
+    # ==================================================`======================
     # ORDER PROCESSING (Resource lifecycle)
     # ========================================================================
 
@@ -307,8 +307,8 @@ class OpenStackBackend(BaseBackend):
                 try:
                     # Extract user details
                     username = user_id
-                    email = kwargs.get("email")
-                    role = kwargs.get("role", self.config.default_role)
+                    email = kwargs.get("email") # j'aime pas ca c'est nawak 
+                    role = kwargs.get("role", self.config.default_role) # Bug potentiel à voir coté waldur
 
                     logger.info(f"  → Adding user '{username}' with role '{role}'")
 

@@ -92,10 +92,12 @@ class KeystoneClient:
     @retry_on_exception(max_attempts=3, base_delay=1.0)
     def get_token(self) -> str:
         """Get authentication token."""
+        if self._session is None:
+            self._initialize_session()
         try:
             return self._session.get_token()
         except Exception as e:
-            raise KeystoneClientError(f"Failed to get token: {e}") from e
+            raise KeystoneClientError(f"Failed to get token, make sure the session is properly initialized before asking for token: {e}") from e
 
     # ========================================================================
     # DOMAIN OPERATIONS
@@ -118,7 +120,7 @@ class KeystoneClient:
 
         try:
             domain = self.keystone.domains.create(
-                name=domain_name, description=f"Domain {domain_name}", enabled=True
+                name=domain_name, description=f"Domain {domain_name} created by ensure_domain", enabled=True
             )
             logger.info(f"✓ Created domain: {domain_name}")
             return domain
@@ -163,7 +165,7 @@ class KeystoneClient:
             logger.debug(f"Project {project_name} already exists")
             return self.get_project(project_name, domain)
         except Exception as e:
-            error_msg = f"Failed to create project {project_name}: {format_openstack_error(e)}"
+            error_msg = f"Failed to create project in create_project func {project_name}: {format_openstack_error(e)}"
             logger.error(error_msg)
             raise KeystoneClientError(error_msg) from e
 
@@ -229,6 +231,7 @@ class KeystoneClient:
             return user
 
         # Create user
+        logger.info(f"create user if not exist ? : {self.config.create_users_if_not_exist}")
         if not self.config.create_users_if_not_exist:
             raise KeystoneClientError(f"User {username} not found and auto-creation disabled")
 

@@ -293,9 +293,11 @@ class OpenStackConnectionTester:
             "warnings": [],
         }
 
+
         # Test reachability
         reachable, msg = self.test_keystone_reachability()
         results["keystone_reachable"] = reachable
+        print(f"full diagnostic\nReachable, msg: {reachable}, {msg}")
         if not reachable:
             results["errors"].append(msg)
             return results

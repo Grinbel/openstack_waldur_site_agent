@@ -117,8 +117,9 @@ class OpenStackConfig:
         # Validate URL format
         if not self.auth_url.startswith(("http://", "https://")):
             raise ValueError(
-                f"Invalid auth_url format: {self.auth_url}.")
-                "Please check your auth_url in config or env file and try again" 
+                f"Invalid auth_url format: {self.auth_url}."
+                f"Please check your auth_url in config or env file and try again"
+            )
         # Validate credentials are not empty
         if not self.username or not self.password:
             raise ValueError("Username and password cannot be empty")
