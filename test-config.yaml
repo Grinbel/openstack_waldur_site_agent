@@ -46,21 +46,41 @@ offerings:
       
     # BACKEND COMPONENTS - Définition des ressources (cpu, ram, etc.)
     backend_components:
-      cpu:
-        type: "cpu"
-        name: "CPU"
-        measured_unit: "cores"
-        description: "Number of CPU cores"
-      ram:
-        type: "ram"
+      vCPU:
+        type: "vCPU"
+        name: "vCPU"
+        measured_unit: "vcpu"
+        description: "Virtual CPU cores"
+        accounting_type: "sum"
+        label: "vCPU"
+      RAM:
+        type: "RAM"
         name: "RAM"
-        measured_unit: "GB"
-        description: "Amount of RAM in gigabytes"
-      storage:
-        type: "storage"
-        name: "Storage"
-        measured_unit: "GB"
-        description: "Storage capacity in gigabytes"
+        measured_unit: "Go"
+        description: "Memory in Gigabytes"
+        accounting_type: "sum"
+        label: "RAM"
+      Stockage_bande:
+        type: "Stockage_bande"
+        name: "Stockage_bande"
+        measured_unit: "Go"
+        description: "Tape storage in Gigabytes"
+        accounting_type: "sum"
+        label: "Stockage bande"
+      Stockage_chaud:
+        type: "Stockage_chaud"
+        name: "Stockage_chaud"
+        measured_unit: "Go"
+        description: "Hot storage in Gigabytes"
+        accounting_type: "sum"
+        label: "Stockage chaud"
+      Stockage_froid:
+        type: "Stockage_froid"
+        name: "Stockage_froid"
+        measured_unit: "Go"
+        description: "Cold storage in Gigabytes"
+        accounting_type: "sum"
+        label: "Stockage_froid"
 
     # BACKEND ASSIGNMENT - Quelles fonctions le backend gère
     membership_sync_backend: "openstack"     # Sync users
