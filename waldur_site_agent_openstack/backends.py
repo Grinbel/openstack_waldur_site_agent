@@ -9,8 +9,9 @@ Waldur and OpenStack.
 import logging
 from typing import Dict, Any, Optional, Set
 
-from waldur_site_agent.backend.backends import BaseBackend
+from waldur_site_agent.backend.backends import BaseBackend, AbstractUsernameManagementBackend
 from waldur_site_agent.backend.exceptions import BackendError
+from waldur_api_client.models.offering_user import OfferingUser
 
 from waldur_site_agent_openstack.config import OpenStackConfig
 from waldur_site_agent_openstack.keystone_client import KeystoneClient, KeystoneClientError
@@ -516,3 +517,120 @@ class OpenStackBackend(BaseBackend):
         except Exception as e:
             logger.error(f"Error getting project metadata: {e}")
             return {}
+
+
+class OpenStackUsernameManagementBackend(AbstractUsernameManagementBackend):
+    """
+    OpenStack Keystone username management backend.
+
+    This backend handles username generation and lookup for OpenStack Keystone.
+    It integrates with Waldur's offering user model to provide username
+    management functionality.
+    """
+
+    def __init__(self, backend_settings: Optional[Dict[str, Any]] = None):
+        """
+        Initialize the username management backend.
+
+        Args:
+            backend_settings: Optional configuration dictionary for backend initialization
+        """
+        self.backend_settings = backend_settings or {}
+        try:
+            # Initialize Keystone client if settings provided
+            if self.backend_settings:
+                self.config = OpenStackConfig.from_backend_settings(self.backend_settings)
+                self.client = KeystoneClient(self.config)
+            else:
+                self.client = None
+            logger.info("OpenStackUsernameManagementBackend initialized successfully")
+        except Exception as e:
+            logger.warning(f"Failed to initialize Keystone client: {e}")
+            self.client = None
+
+    def generate_username(self, offering_user: OfferingUser) -> str:
+        """
+        Generate a username based on offering user details.
+
+        The username is derived from the user's email address by taking the
+        part before the @ symbol and sanitizing it for OpenStack requirements.
+
+        Args:
+            offering_user: The offering user object from Waldur
+
+        Returns:
+            Generated username
+
+        Raises:
+            ValueError: If username cannot be generated from provided data
+        """
+        try:
+            # Extract email and use the local part as username
+            if not offering_user.user_email:
+                logger.error(f"Cannot generate username: no email provided for user {offering_user.uuid}")
+                raise ValueError(f"No email address provided for user {offering_user.uuid}")
+
+            # Extract local part of email (before @)
+            email_local_part = offering_user.user_email.split("@")[0]
+
+            # Sanitize for OpenStack naming requirements
+            username = sanitize_for_openstack(email_local_part)
+
+            if not username:
+                raise ValueError(f"Email {offering_user.user_email} cannot be converted to valid username")
+
+            logger.info(f"Generated username '{username}' for offering user {offering_user.uuid}")
+            return username
+
+        except Exception as e:
+            error_msg = f"Failed to generate username for offering user {offering_user.uuid}: {e}"
+            logger.error(error_msg, exc_info=True)
+            raise
+
+    def get_username(self, offering_user: OfferingUser) -> Optional[str]:
+        """
+        Get existing username from OpenStack Keystone by email lookup.
+
+        This method searches for a user in Keystone that has the same email
+        address as the offering user.
+
+        Args:
+            offering_user: The offering user object from Waldur
+
+        Returns:
+            Existing username if found, None otherwise
+        """
+        try:
+            if not self.client:
+                logger.debug(
+                    f"Keystone client not available, cannot lookup username for {offering_user.user_email}"
+                )
+                return None
+
+            if not offering_user.user_email:
+                logger.warning(f"No email provided for offering user {offering_user.uuid}")
+                return None
+
+            logger.debug(f"Looking up username in Keystone for email {offering_user.user_email}")
+
+            # Query Keystone for users by email
+            domain = self.client.get_domain(self.config.domain_name) if self.config else None
+            users = self.client.keystone.users.list(domain=domain)
+
+            for user in users:
+                # Check if user email matches
+                if hasattr(user, "email") and user.email == offering_user.user_email:
+                    logger.info(
+                        f"Found existing user '{user.name}' in Keystone for email {offering_user.user_email}"
+                    )
+                    return user.name
+
+            logger.debug(f"No existing user found in Keystone for email {offering_user.user_email}")
+            return None
+
+        except Exception as e:
+            logger.error(
+                f"Error looking up username for {offering_user.user_email}: {e}",
+                exc_info=True,
+            )
+            return None
