@@ -79,17 +79,16 @@ offerings:
     # ========================================================================
     # RABBITMQ / STOMP - Pour event-process mode (temps réel)
     # ========================================================================
-    # DÉCOMMENTEZ pour tester en mode event-process
+    # Configuration pour tester en mode event-process
     # Nécessite RabbitMQ accessible depuis votre machine
-      mqtt_enabled: true # MQTT feature toggler pour membersync
-    # stomp_enabled: true
-    # stomp_host: "${STOMP_HOST}"
-    # stomp_port: ${STOMP_PORT}
-    # stomp_username: "${STOMP_USERNAME}"
-    # stomp_password: "${STOMP_PASSWORD}"
-    # stomp_virtual_host: "/"
-    # stomp_exchange: "waldur-events"
-    # stomp_heartbeat: 60000
+    stomp_enabled: true
+    stomp_host: "${STOMP_HOST}"
+    stomp_port: ${STOMP_PORT}
+    stomp_username: "${STOMP_USERNAME}"
+    stomp_password: "${STOMP_PASSWORD}"
+    stomp_virtual_host: "/"
+    stomp_exchange: "waldur-events"
+    stomp_heartbeat: 60000
 
 # ============================================================================
 # NOTES D'UTILISATION
