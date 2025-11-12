@@ -150,12 +150,36 @@ echo ""
 # ============================================================================
 echo -e "${YELLOW}[7/7] Chargement des composants dans Waldur...${NC}"
 
-waldur_site_load_components -c test-config.yaml
+# Vérifier que envsubst est disponible
+if ! command -v envsubst &> /dev/null; then
+    echo -e "${RED}❌ envsubst n'est pas disponible!${NC}"
+    echo "Installez gettext: sudo apt-get install gettext"
+    exit 1
+fi
+
+# Substituer les variables d'environnement dans test-config.yaml
+echo -e "${YELLOW}Substitution des variables d'environnement...${NC}"
+envsubst < test-config.yaml > test-config-final.yaml
+
+if [ $? -ne 0 ]; then
+    echo -e "${RED}❌ Erreur lors de la substitution des variables${NC}"
+    rm -f test-config-final.yaml
+    exit 1
+fi
+
+echo -e "${GREEN}✓ Variables d'environnement substituées${NC}"
+
+# Lancer waldur_site_load_components avec le fichier substitué
+waldur_site_load_components -c test-config-final.yaml
 
 if [ $? -eq 0 ]; then
     echo -e "${GREEN}✓ Composants chargés avec succès${NC}"
+    # Nettoyer le fichier temporaire
+    rm -f test-config-final.yaml
 else
     echo -e "${RED}❌ Échec du chargement des composants${NC}"
+    # Garder le fichier pour déboguer
+    echo -e "${BLUE}Fichier de config (avec variables substituées): test-config-final.yaml${NC}"
     exit 1
 fi
 echo ""
@@ -170,22 +194,27 @@ echo ""
 echo -e "${BLUE}Prochaines étapes:${NC}"
 echo ""
 echo -e "  ${YELLOW}1. Tester en mode membership-sync (polling):${NC}"
-echo -e "     waldur-site-agent run --mode membership-sync --config test-config.yaml"
+echo -e "     envsubst < test-config.yaml | waldur-site-agent run --mode membership-sync --config /dev/stdin"
+echo -e "     OU pour chaque exécution:"
+echo -e "     envsubst < test-config.yaml > test-config-final.yaml"
+echo -e "     waldur-site-agent run --mode membership-sync --config test-config-final.yaml"
 echo ""
 echo -e "  ${YELLOW}2. Vérifier les logs pour voir la synchronisation:${NC}"
 echo -e "     - Connexion à Waldur"
 echo -e "     - Découverte du backend OpenStack"
 echo -e "     - Synchronisation des utilisateurs"
 echo ""
-echo -e "  ${YELLOW}3. Tester en mode event-process (temps réel):${NC}"
+echo -e "  ${YELLOW}3. Tester en mode event-process (temps réel avec STOMP):${NC}"
 echo -e "     a) Exposer RabbitMQ (dans un autre terminal):${NC}"
-echo -e "        kubectl port-forward -n waldur svc/waldur-release-rabbitmq 61613:61613"
-echo -e "     b) Décommenter la section stomp_* dans test-config.yaml${NC}"
-echo -e "     c) Lancer l'agent:${NC}"
-echo -e "        waldur-site-agent run --mode event-process --config test-config.yaml"
+echo -e "        kubectl port-forward -n waldur-namespace svc/waldur-release-rabbitmq 61613:61613"
+echo -e "     b) Générer le fichier config avec variables substituées:${NC}"
+echo -e "        envsubst < test-config.yaml > test-config-final.yaml"
+echo -e "     c) Vérifier que stomp_enabled: true est dans test-config-final.yaml${NC}"
+echo -e "     d) Lancer l'agent:${NC}"
+echo -e "        waldur-site-agent run --mode event-process --config test-config-final.yaml -v"
 echo ""
 echo -e "  ${YELLOW}4. Dans Waldur UI:${NC}"
 echo -e "     - Ajouter un utilisateur à un projet"
-echo -e "     - Vérifier qu'il apparaît dans OpenStack Keystone"
+echo -e "     - Vérifier qu'il apparaît en temps réel dans OpenStack Keystone"
 echo ""
 echo -e "${GREEN}Bon test! 🚀${NC}"
