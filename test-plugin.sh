@@ -65,12 +65,15 @@ echo ""
 echo -e "${YELLOW}[3/7] Installation des dépendances...${NC}"
 
 # Installer le plugin en mode éditable
-uv pip install -e . > /dev/null 2>&1
+echo -e "${YELLOW}Installation du plugin OpenStack en mode éditable...${NC}"
+uv pip install -e . ".[dev]"
 
 # Installer waldur-site-agent
-if ! command -v waldur-site-agent &> /dev/null; then
-    echo -e "${YELLOW}Installation de waldur-site-agent...${NC}"
-    uv pip install git+https://github.com/waldur/waldur-site-agent.git@main > /dev/null 2>&1
+if ! command -v waldur_site_agent &> /dev/null; then
+    echo -e "${YELLOW}Installation de waldur-site-agent depuis GitHub...${NC}"
+    uv pip install git+https://github.com/waldur/waldur-site-agent.git@main
+else
+    echo -e "${GREEN}✓ waldur-site-agent déjà installé (utilisation du cache)${NC}"
 fi
 
 echo -e "${GREEN}✓ Dépendances installées${NC}"
@@ -175,11 +178,11 @@ waldur_site_load_components -c test-config-final.yaml
 if [ $? -eq 0 ]; then
     echo -e "${GREEN}✓ Composants chargés avec succès${NC}"
     # Nettoyer le fichier temporaire
-    rm -f test-config-final.yaml
 else
     echo -e "${RED}❌ Échec du chargement des composants${NC}"
     # Garder le fichier pour déboguer
     echo -e "${BLUE}Fichier de config (avec variables substituées): test-config-final.yaml${NC}"
+    rm -f test-config-final.yaml
     exit 1
 fi
 echo ""
@@ -199,19 +202,19 @@ echo -e "     OU pour chaque exécution:"
 echo -e "     envsubst < test-config.yaml > test-config-final.yaml"
 echo -e "     waldur-site-agent run --mode membership-sync --config test-config-final.yaml"
 echo ""
-echo -e "  ${YELLOW}2. Vérifier les logs pour voir la synchronisation:${NC}"
+echo -e "  ${YELLOW}2. UPCOMING script vérification des logs pour voir la synchronisation:${NC}"
 echo -e "     - Connexion à Waldur"
 echo -e "     - Découverte du backend OpenStack"
 echo -e "     - Synchronisation des utilisateurs"
 echo ""
 echo -e "  ${YELLOW}3. Tester en mode event-process (temps réel avec STOMP):${NC}"
-echo -e "     a) Exposer RabbitMQ (dans un autre terminal):${NC}"
+echo -e "     a) Exposer RabbitMQ (dans un autre terminal) en portforward ou setup ingress et renseigner stomp values dans config.yaml:${NC}"
 echo -e "        kubectl port-forward -n waldur-namespace svc/waldur-release-rabbitmq 61613:61613"
-echo -e "     b) Générer le fichier config avec variables substituées:${NC}"
+echo -e "     b) Générer le fichier config avec variables substituées: (le script le fait)${NC}"
 echo -e "        envsubst < test-config.yaml > test-config-final.yaml"
 echo -e "     c) Vérifier que stomp_enabled: true est dans test-config-final.yaml${NC}"
 echo -e "     d) Lancer l'agent:${NC}"
-echo -e "        waldur-site-agent run --mode event-process --config test-config-final.yaml -v"
+echo -e "        waldur_site_agent --mode event_process --config-file test-config-final.yaml"
 echo ""
 echo -e "  ${YELLOW}4. Dans Waldur UI:${NC}"
 echo -e "     - Ajouter un utilisateur à un projet"

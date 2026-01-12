@@ -14,7 +14,10 @@ import logging
 from typing import Dict, Any, Optional
 from dataclasses import dataclass
 
+from waldur_site_agent_openstack.utils import setup_plugin_logger
+
 logger = logging.getLogger(__name__)
+setup_plugin_logger(logger)
 
 
 @dataclass

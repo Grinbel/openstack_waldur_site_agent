@@ -4,13 +4,13 @@ version = "0.1.0"
 description = "OpenStack Keystone plugin for Waldur Site Agent - Real-time user synchronization"
 readme = "README.md"
 authors = [
-    { name = "Ahcene", email = "ahcene@example.com" }
+    { name = "Ahcene", email = "abelhadi.work@gmail.com" }
 ]
 requires-python = ">=3.9, <4"
 license = { text = "MIT" }
 
 dependencies = [
-    "waldur-site-agent>=0.7.0",
+    "waldur-site-agent>=0.7.8",
     "python-keystoneclient>=5.0.0",
 ]
 

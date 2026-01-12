@@ -146,6 +146,42 @@ class KeystoneClient:
             logger.error(f"Error getting project: {format_openstack_error(e)}")
             return None
 
+    def get_resource(self, resource_backend_id: str) -> Optional[dict]:
+        """
+        Get resource (project) information by backend ID.
+
+        This method is required by waldur-site-agent's BaseBackend interface.
+        For OpenStack, a resource corresponds to a project.
+
+        Args:
+            resource_backend_id: Project identifier (project name)
+
+        Returns:
+            Dictionary with resource information, or None if not found
+        """
+        try:
+            project = self.get_project(resource_backend_id)
+            if not project:
+                logger.debug(f"Resource (project) '{resource_backend_id}' not found")
+                return None
+
+            # Return project information as a dictionary
+            resource_info = {
+                "backend_id": resource_backend_id,
+                "project_id": project.id,
+                "project_name": project.name,
+                "enabled": project.enabled,
+                "domain_id": project.domain_id,
+                "description": getattr(project, "description", ""),
+            }
+
+            logger.debug(f"Retrieved resource info for '{resource_backend_id}': {resource_info}")
+            return resource_info
+
+        except Exception as e:
+            logger.error(f"Error getting resource '{resource_backend_id}': {format_openstack_error(e)}")
+            return None
+
     @retry_on_exception(max_attempts=3, base_delay=1.0)
     def create_project(self, project_name: str, domain=None, description: str = ""):
         """Create a new project."""
@@ -195,6 +231,9 @@ class KeystoneClient:
         """Disable a project."""
         project = self.get_project(project_name, domain)
         if project:
+            self.keystone.projects.update(project, enabled=False)
+            logger.info(f"✓ Disabled project: {project_name}")
+
             self.keystone.projects.update(project, enabled=False)
             logger.info(f"✓ Disabled project: {project_name}")
 
@@ -330,7 +369,8 @@ class KeystoneClient:
 
             if success:
                 logger.info(f"✓ Revoked all roles from '{user.name}' in '{project.name}'")
+
             return success
         except Exception as e:
-            logger.error(f"Error revoking roles: {format_openstack_error(e)}")
+            logger.error(f"Error revoking all roles: {format_openstack_error(e)}")
             return False

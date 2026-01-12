@@ -10,6 +10,10 @@ offerings:
     waldur_api_token: "${WALDUR_API_TOKEN}"
     waldur_offering_uuid: "${WALDUR_OFFERING_UUID}"
 
+    # Configuration SSL/TLS pour l'API Waldur et WebSocket
+    verify_ssl: false                           # Accepter les certificats auto-signés
+    websocket_use_tls: false                    # Désactiver TLS pour WebSocket (test)
+
     # ========================================================================
     # BACKEND - Configuration du plugin OpenStack
     # ========================================================================
@@ -51,35 +55,35 @@ offerings:
         name: "vCPU"
         measured_unit: "vcpu"
         description: "Virtual CPU cores"
-        accounting_type: "sum"
+        accounting_type: "usage"
         label: "vCPU"
       RAM:
         type: "RAM"
         name: "RAM"
         measured_unit: "Go"
         description: "Memory in Gigabytes"
-        accounting_type: "sum"
+        accounting_type: "usage"
         label: "RAM"
       Stockage_bande:
         type: "Stockage_bande"
         name: "Stockage_bande"
         measured_unit: "Go"
         description: "Tape storage in Gigabytes"
-        accounting_type: "sum"
+        accounting_type: "usage"
         label: "Stockage bande"
       Stockage_chaud:
         type: "Stockage_chaud"
         name: "Stockage_chaud"
         measured_unit: "Go"
         description: "Hot storage in Gigabytes"
-        accounting_type: "sum"
+        accounting_type: "usage"
         label: "Stockage chaud"
       Stockage_froid:
         type: "Stockage_froid"
         name: "Stockage_froid"
         measured_unit: "Go"
         description: "Cold storage in Gigabytes"
-        accounting_type: "sum"
+        accounting_type: "usage"
         label: "Stockage_froid"
 
     # BACKEND ASSIGNMENT - Quelles fonctions le backend gère
@@ -92,33 +96,26 @@ offerings:
     # RABBITMQ / STOMP - Pour event-process mode (temps réel)
     # ========================================================================
     # Configuration pour tester en mode event-process
-    # Nécessite RabbitMQ accessible depuisle cluster en websocket ptet ? 
+    # Nécessite RabbitMQ accessible depuis le cluster en websocket
+    # IMPORTANT: Les noms de paramètres doivent correspondre au code Python
     stomp_enabled: true
-    stomp_host: "${STOMP_HOST}"
-    stomp_port: ${STOMP_PORT}
-    stomp_username: "${STOMP_USERNAME}"
-    stomp_password: "${STOMP_PASSWORD}"
-    stomp_virtual_host: "/rmqws-stomp"
-    stomp_exchange: "waldur-events"
-    stomp_heartbeat: 60000
+    stomp_ws_host: "${STOMP_HOST}"              # Nom corrigé: stomp_ws_host
+    stomp_ws_port: ${STOMP_PORT}                # Nom corrigé: stomp_ws_port
+    stomp_ws_path: "/${STOMP_PATH}"               # Nom corrigé: stomp_ws_path (chemin WebSocket)
 
 # ============================================================================
 # NOTES D'UTILISATION
 # ============================================================================
 #
-# MODE 1: membership-sync (RECOMMANDÉ pour débuter)
+# MODE 1: membership-sync
 #   - Polling périodique des utilisateurs
 #   - Pas besoin de STOMP
-#   - Commande: waldur-site-agent run --mode membership-sync --config test-config.yaml
+#   - Commande: waldur_site_agent --mode membership-sync --config-file test-config-final.yaml
 #
 # MODE 2: event-process (temps réel)
 #   - Écoute les événements STOMP en temps réel
 #   - Nécessite RabbitMQ accessible
 #   - Décommenter la section stomp_* ci-dessus
-#   - Commande: waldur-site-agent run --mode event-process --config test-config.yaml
-#
-# MODE 3: order-process (gestion des ressources)
-#   - Polling périodique des ordres
-#   - Commande: waldur-site-agent run --mode order-process --config test-config.yaml
+#   - Commande: waldur_site_agent --mode event-process --config-file ou (-c) test-config-final.yaml
 #
 # ============================================================================

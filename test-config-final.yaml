@@ -1,0 +1,121 @@
+# ============================================================================
+# Configuration de test pour waldur-site-agent + plugin OpenStack
+# ============================================================================
+# Ce fichier utilise les variables d'environnement définies dans test.env
+# ============================================================================
+
+offerings:
+  - name: "openstack offering"
+    waldur_api_url: "http://195.220.87.17.nip.io/api"
+    waldur_api_token: "c4a448ac1dcf60681e6ff5af3894149b3ac51dd6"
+    waldur_offering_uuid: "d9008b5aa13c48b99694649e2ec9895b"
+
+    # Configuration SSL/TLS pour l'API Waldur et WebSocket
+    verify_ssl: false                           # Accepter les certificats auto-signés
+    websocket_use_tls: false                    # Désactiver TLS pour WebSocket (test)
+
+    # ========================================================================
+    # BACKEND - Configuration du plugin OpenStack
+    # ========================================================================
+    backend_type: "openstack"
+
+    backend_settings:
+      # Keystone authentication
+      auth_url: "http://195.220.87.127:5000/v3"
+      username: "admin"
+      password: "Zi94sTd7D4Wol6ubi7Yhz1tMZZc6ZTyjRNX8Vqkh"
+      project_name: "admin"
+      user_domain_name: "Default"
+      project_domain_name: "Default"
+
+      # Plugin behavior
+      default_role: "_member_"
+      create_users_if_not_exist: True
+      sync_user_emails: True
+      verify_ssl: False
+
+      # Extra settings for testing
+      #default_account: "root" # Default parent account name in SLURM cluster
+      # for new ones
+      customer_prefix: "crd_" # Prefix for customer's accounts.
+      project_prefix: "crd_" # Prefix for project's accounts.
+      
+      #allocation_prefix: "crd_" # Prefix used for allocation's accounts.
+      # created by the agent.
+      #qos_downscaled: "limited" # The QoS set to an account after downscaling
+      #qos_paused: "paused" # The QoS set to an account after pausing
+      #qos_default: "normal" # The default QoS for account in the SLURM cluster
+      #enable_user_homedir_account_creation: true # Whether to create home directories
+
+      
+    # BACKEND COMPONENTS - Définition des ressources (cpu, ram, etc.)
+    backend_components:
+      vCPU:
+        type: "vCPU"
+        name: "vCPU"
+        measured_unit: "vcpu"
+        description: "Virtual CPU cores"
+        accounting_type: "usage"
+        label: "vCPU"
+      RAM:
+        type: "RAM"
+        name: "RAM"
+        measured_unit: "Go"
+        description: "Memory in Gigabytes"
+        accounting_type: "usage"
+        label: "RAM"
+      Stockage_bande:
+        type: "Stockage_bande"
+        name: "Stockage_bande"
+        measured_unit: "Go"
+        description: "Tape storage in Gigabytes"
+        accounting_type: "usage"
+        label: "Stockage bande"
+      Stockage_chaud:
+        type: "Stockage_chaud"
+        name: "Stockage_chaud"
+        measured_unit: "Go"
+        description: "Hot storage in Gigabytes"
+        accounting_type: "usage"
+        label: "Stockage chaud"
+      Stockage_froid:
+        type: "Stockage_froid"
+        name: "Stockage_froid"
+        measured_unit: "Go"
+        description: "Cold storage in Gigabytes"
+        accounting_type: "usage"
+        label: "Stockage_froid"
+
+    # BACKEND ASSIGNMENT - Quelles fonctions le backend gère
+    membership_sync_backend: "openstack"     # Sync users
+    order_processing_backend: "openstack"    # Create/delete resources
+    username_management_backend: "openstack_keystone"
+    # reporting_backend: "openstack"         # Reporting (pas encore implémenté)
+    # username_management_backend: "openstack"  # Username generation (pas encore implémenté)
+
+    # RABBITMQ / STOMP - Pour event-process mode (temps réel)
+    # ========================================================================
+    # Configuration pour tester en mode event-process
+    # Nécessite RabbitMQ accessible depuis le cluster en websocket
+    # IMPORTANT: Les noms de paramètres doivent correspondre au code Python
+    stomp_enabled: true
+    stomp_ws_host: "195.220.87.17.nip.io"              # Nom corrigé: stomp_ws_host
+    stomp_ws_port: 80                # Nom corrigé: stomp_ws_port
+    stomp_ws_path: "/ws"               # Nom corrigé: stomp_ws_path (chemin WebSocket)
+
+# ============================================================================
+# NOTES D'UTILISATION
+# ============================================================================
+#
+# MODE 1: membership-sync
+#   - Polling périodique des utilisateurs
+#   - Pas besoin de STOMP
+#   - Commande: waldur_site_agent --mode membership-sync --config-file test-config-final.yaml
+#
+# MODE 2: event-process (temps réel)
+#   - Écoute les événements STOMP en temps réel
+#   - Nécessite RabbitMQ accessible
+#   - Décommenter la section stomp_* ci-dessus
+#   - Commande: waldur_site_agent --mode event-process --config-file ou (-c) test-config-final.yaml
+#
+# ============================================================================

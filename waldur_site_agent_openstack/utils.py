@@ -16,6 +16,41 @@ from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
 
+
+def setup_plugin_logger(logger_instance: logging.Logger, level: int = logging.INFO) -> None:
+    """
+    Configure a logger with console handler for plugin visibility.
+
+    This ensures plugin logs are visible even if waldur-site-agent
+    hasn't configured handlers for plugin loggers.
+
+    Args:
+        logger_instance: The logger to configure
+        level: Logging level (default: INFO)
+    """
+    logger_instance.setLevel(level)
+
+    # Add console handler if not already present
+    if not logger_instance.handlers:
+        console_handler = logging.StreamHandler()
+        console_handler.setLevel(level)
+
+        # Match waldur-site-agent's format
+        # Note: %(msecs)03d provides milliseconds since %f is not supported in datefmt
+        formatter = logging.Formatter(
+            '[%(levelname)s] [%(asctime)s,%(msecs)03d] [%(name)s] %(message)s',
+            datefmt='%Y-%m-%d %H:%M:%S'
+        )
+        console_handler.setFormatter(formatter)
+        logger_instance.addHandler(console_handler)
+
+    # Prevent propagation to avoid duplicate logs
+    logger_instance.propagate = False
+
+
+# Configure the logger for this module
+setup_plugin_logger(logger)
+
 # Type variable for generic retry decorator
 T = TypeVar('T')
 
@@ -129,7 +164,7 @@ def sanitize_for_openstack(name: str) -> str:
     return sanitized
 
 
-def validate_backend_id(backend_id: str, resource_type: str = "resource") -> bool:
+def validate_backend_id(backend_id: str, resource_type: str = "waldur_managed_resource") -> bool:
     """
     Valider un format de backend ID.
 
@@ -206,7 +241,7 @@ def get_safe_dict_value(data: dict, *keys: str, default: Any = None) -> Any:
             current = current[key]
         else:
             return default
-    # en attendant de voir l'usage rÃel.
+    # en attendant de voir l'usage rï¿½el.
     return current
 
 
