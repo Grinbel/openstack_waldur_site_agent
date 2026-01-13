@@ -1,5 +1,5 @@
-# Présentation de Stage - Plugin OpenStack pour waldur-site-agent
-## Stagiaire Cloud Engineer - ISDM/CRD (Université de Montpellier)
+# Présentation de Stage - Développement d'un plugin OpenStack pour waldur
+## Stagiaire Cloud Engineer - ISDM/CRD (Cloud recherche et données)
 ### Durée : 10 minutes
 
 ---
@@ -7,12 +7,12 @@
 ## Slide 1 - Accroche (30s)
 
 ### Contenu visuel
-- **Titre** : "Synchroniser 500 utilisateurs entre deux clouds... en temps réel"
-- **Sous-titre** : "Plugin OpenStack pour waldur-site-agent"
+- **Titre** : "Déploiment de waldur pour la mise en marche du Cloud Recherche et Données"
+- **Sous-titre** : "Développement d'un plugin OpenStack pour waldur"
 - Image : Diagramme simple montrant Waldur ↔ OpenStack avec une flèche "temps réel"
 
 ### Texte à dire
-"Imaginez : vous gérez un cloud fédéré pour 6 universités françaises. 500 chercheurs créent des comptes sur Waldur, votre marketplace cloud. Mais pour qu'ils puissent vraiment utiliser OpenStack, il faut que leurs comptes existent aussi côté OpenStack, avec les bons rôles, dans les bons projets. Et tout ça en temps réel. C'est exactement le défi que j'ai relevé pendant mon stage au Centre de Ressources et de Documentation de l'Université de Montpellier."
+"Imaginez : Le projet Cloud recherche et données est un projet visant à mettre en commun les infrastructures informatiques de 6 universités françaises pour créer un Cloud Fédéral. Outre la mutualisation des ressources, la e but de ce projet est de permettre l' chercheurs créent des comptes sur Waldur, votre marketplace cloud. Mais pour qu'ils puissent vraiment utiliser OpenStack, il faut que leurs comptes existent aussi côté OpenStack, avec les bons rôles, dans les bons projets. Et tout ça en temps réel. C'est exactement le défi que j'ai relevé pendant mon stage au Centre de Ressources et de Documentation de l'Université de Montpellier."
 
 ---
 
