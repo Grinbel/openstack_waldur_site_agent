@@ -8,15 +8,35 @@
 
 ### Contenu visuel
 - **Titre** : "Déploiment de waldur pour la mise en marche du Cloud Recherche et Données"
-- **Sous-titre** : "Développement d'un plugin OpenStack pour waldur"
+- **Sous-titre** : "Développement d'un plugin OpenStack pour waldur pour la synchronisation en temps réel des bases utilisateurs"
 - Image : Diagramme simple montrant Waldur ↔ OpenStack avec une flèche "temps réel"
 
-### Texte à dire
-"Imaginez : Le projet Cloud recherche et données est un projet visant à mettre en commun les infrastructures informatiques de 6 universités françaises pour créer un Cloud Fédéral. Outre la mutualisation des ressources, la e but de ce projet est de permettre l' chercheurs créent des comptes sur Waldur, votre marketplace cloud. Mais pour qu'ils puissent vraiment utiliser OpenStack, il faut que leurs comptes existent aussi côté OpenStack, avec les bons rôles, dans les bons projets. Et tout ça en temps réel. C'est exactement le défi que j'ai relevé pendant mon stage au Centre de Ressources et de Documentation de l'Université de Montpellier."
+### Script
+Le projet Cloud recherche et données est un projet visant à mettre en commun les infrastructures informatiques de 6 universités françaises pour créer un Cloud Fédéral. Outre la mutualisation des ressources informatiques, Ce projet ambitionne de démocratiser l'usage du Cloud et des pratiques DevOps dans le milieu de la recherche francaise et à faire monter en compétence les utilisateurs, que ce soit les chercheurs, les administrateurs système, les ingénieurs et les techniciens.
+
+Pour réussir à mettre en commun les ressources de plusieurs universités réparties sur le territoire, le CRD avait besoin d'une solution logicielle qui permettent à la fois de:
+- Se connecter avec plusieures technologies de l'ecosysteme et qui soit open-source et souverainne.
+- Centraliser en un seul endroit l'offre des différents poles qui vont constituer le CRD.
+- Offrir aux utilisateurs et administrateurs une interface de gestion et d'exploitation intuitive et facile à adopter.
+
 
 ---
 
-## Slide 2 - Contexte : Le Projet CRD (45s)
+## Slide 2 - Contexte : Le Projet CRD et ISDM (45s)
+
+## Slide 3 - Contexte, Problématique et Solution (45s)
+### Script
+Des plateformes comme Openstack, sont déja largement utilisé en France tant dans le domaine privé que public pour offrir des services clouds.
+Mais ces solutions ne répondent pas aux besoins spécifiques des institutions académiques et de leur fonctionnement.
+
+Le choix du CRD s'est porté sur Waldur, une solution logiciel compléte qui permet de cocher toutes les cases. C'est la brique manquante entre les ressources informatique et la gouvernance.
+
+### Contenu visuel
+
+
+---
+
+## Slide 3 - Contexte : Pourquoi développer un plugin custom ? (45s)
 
 ### Contenu visuel
 - **Waldur** : Interface web moderne = "Marketplace Cloud Multi-tenant"
@@ -31,16 +51,6 @@
   Notre besoin : Waldur (500 users) → OpenStack (500 users individuels) ✓
   ```
 
-### Texte à dire
-"Waldur, c'est comme un 'Amazon Web Services' pour universités : une interface web où les chercheurs peuvent commander des ressources cloud - machines virtuelles, stockage, etc. Le projet du CRD : créer un cloud fédéré pour 6 universités françaises.
-
-Le plugin Waldur de base créait un seul compte machine sur OpenStack. Résultat : tous les utilisateurs Waldur restent dans la base Waldur, partagent le même compte OpenStack. Pour nous, c'était inacceptable : on veut que chaque utilisateur Waldur ait son propre compte OpenStack, avec sa propre identité, ses propres permissions. Objectif : ne pas enfermer les gens dans Waldur - ils doivent pouvoir utiliser OpenStack directement s'ils le souhaitent, avec leurs propres outils."
-
----
-
-## Slide 3 - Contexte : Pourquoi développer un plugin custom ? (45s)
-
-### Contenu visuel
 - **Problème du plugin de base** :
   - ❌ Waldur garde tous les users dans sa BDD
   - ❌ 1 seul compte machine côté OpenStack
@@ -51,6 +61,7 @@ Le plugin Waldur de base créait un seul compte machine sur OpenStack. Résultat
   - ✓ Liberté : utiliser Waldur OU OpenStack CLI directement
 
 ### Texte à dire
+Le plugin Waldur de base créait un seul compte machine sur OpenStack. Résultat : tous les utilisateurs Waldur restent dans la base Waldur, partagent le même compte OpenStack. Pour nous, c'était inacceptable : on veut que chaque utilisateur Waldur ait son propre compte OpenStack, avec sa propre identité, ses propres permissions. Objectif : ne pas enfermer les gens dans Waldur - ils doivent pouvoir utiliser OpenStack directement s'ils le souhaitent, avec leurs propres outils."
 "Pourquoi développer un plugin custom ? Trois raisons.
 
 Premièrement : avoir le plein contrôle sur le comportement du plugin et comment on synchronise entre Waldur et OpenStack.
