@@ -22,9 +22,16 @@ Pour réussir à mettre en commun les ressources de plusieurs universités répa
 
 ---
 
-## Slide 2 - Contexte : Le Projet CRD et ISDM (45s)
+## Slide 2 - Contexte : ISDM (45s)
+### script
+### contenu visuel
 
-## Slide 3 - Contexte, Problématique et Solution (45s)
+## Slide 3 - Le Projet CRD
+### script
+### contenu visuel
+Contexte, Problématique et Solution (45s)
+
+## Slide 4 - La problématique
 ### Script
 Des plateformes comme Openstack, sont déja largement utilisé en France tant dans le domaine privé que public pour offrir des services clouds.
 Mais ces solutions ne répondent pas aux besoins spécifiques des institutions académiques et de leur fonctionnement.
@@ -32,17 +39,29 @@ Mais ces solutions ne répondent pas aux besoins spécifiques des institutions a
 Le choix du CRD s'est porté sur Waldur, une solution logiciel compléte qui permet de cocher toutes les cases. C'est la brique manquante entre les ressources informatique et la gouvernance.
 
 ### Contenu visuel
-
+Crée
 
 ---
 
-## Slide 3 - Contexte : Pourquoi développer un plugin custom ? (45s)
-
+## Slide 5 - Solution Fonctionelle: Waldur (45s)
+### script
 ### Contenu visuel
 - **Waldur** : Interface web moderne = "Marketplace Cloud Multi-tenant"
 - **Le besoin** : Cloud fédéré pour 6 universités françaises
 - **Le problème** : Plugin de base = utilisateurs enfermés dans Waldur
-- Schéma :
+
+
+## Slide 6 - Le challenge technique: Remplacer le plugin natif de waldur (45s)
+### script
+Le plugin Waldur de base créait un seul compte machine sur OpenStack. Résultat : tous les utilisateurs Waldur restent dans la base Waldur, partagent le même compte OpenStack. Pour nous, c'était inacceptable : on veut que chaque utilisateur Waldur ait son propre compte OpenStack, avec sa propre identité, ses propres permissions. Objectif : ne pas enfermer les gens dans Waldur - ils doivent pouvoir utiliser OpenStack directement s'ils le souhaitent, avec leurs propres outils."
+"Pourquoi développer un plugin custom ? Trois raisons.
+
+Premièrement : avoir le plein contrôle sur le comportement du plugin et comment on synchronise entre Waldur et OpenStack.
+
+Deuxièmement : le plugin de base ne réplique pas les utilisateurs côté OpenStack - ils restent enfermés dans la base de données Waldur.
+
+Troisièmement : notre philosophie, c'est de ne pas enfermer les gens. On veut que chaque utilisateur Waldur soit automatiquement répliqué côté OpenStack avec son email, ses rôles, dans les bons projets. Comme ça, les chercheurs peuvent utiliser soit l'interface Waldur, soit directement les outils en ligne de commande d'OpenStack. Liberté totale."
+### contenu visuel
   ```
   Plugin de base : Waldur (500 users) → OpenStack (1 compte machine)
                                               ↓
@@ -60,19 +79,11 @@ Le choix du CRD s'est porté sur Waldur, une solution logiciel compléte qui per
   - ✓ Chaque user Waldur = 1 user OpenStack
   - ✓ Liberté : utiliser Waldur OU OpenStack CLI directement
 
-### Texte à dire
-Le plugin Waldur de base créait un seul compte machine sur OpenStack. Résultat : tous les utilisateurs Waldur restent dans la base Waldur, partagent le même compte OpenStack. Pour nous, c'était inacceptable : on veut que chaque utilisateur Waldur ait son propre compte OpenStack, avec sa propre identité, ses propres permissions. Objectif : ne pas enfermer les gens dans Waldur - ils doivent pouvoir utiliser OpenStack directement s'ils le souhaitent, avec leurs propres outils."
-"Pourquoi développer un plugin custom ? Trois raisons.
 
-Premièrement : avoir le plein contrôle sur le comportement du plugin et comment on synchronise entre Waldur et OpenStack.
-
-Deuxièmement : le plugin de base ne réplique pas les utilisateurs côté OpenStack - ils restent enfermés dans la base de données Waldur.
-
-Troisièmement : notre philosophie, c'est de ne pas enfermer les gens. On veut que chaque utilisateur Waldur soit automatiquement répliqué côté OpenStack avec son email, ses rôles, dans les bons projets. Comme ça, les chercheurs peuvent utiliser soit l'interface Waldur, soit directement les outils en ligne de commande d'OpenStack. Liberté totale."
 
 ---
 
-## Slide 4 - Le Défi Technique : Architecture waldur-site-agent (1min)
+## Slide 7 - Architecture waldur-site-agent (1min)
 
 ### Contenu visuel
 - **Architecture complète** :
@@ -120,7 +131,7 @@ Notre plugin implémente la classe OpenStackBackend qui traduit les événements
 
 ---
 
-## Slide 5 - Le Défi Technique : Problèmes rencontrés (1min 15s)
+## Slide 8 - Problèmes rencontrés (1min 15s)
 
 ### Contenu visuel
 - **Challenges techniques** :
@@ -149,7 +160,7 @@ Cinquième point : j'ai découvert des bugs dans waldur-site-agent lui-même - n
 
 ---
 
-## Slide 6 - Ma Solution : Architecture du Plugin (1min)
+## Slide 9 - Ma Solution : Architecture du Plugin (1min)
 
 ### Contenu visuel
 - **Fichiers principaux** :
@@ -195,7 +206,7 @@ Le config.py gère la configuration du plugin : parsing du backend_settings depu
 
 ---
 
-## Slide 7 - Ma Solution : Flux de Données (1min)
+## Slide 10 - Ma Solution : Flux de Données (1min)
 
 ### Contenu visuel
 - **Scénario : Ajout d'utilisateur à un projet**
@@ -245,7 +256,7 @@ Le config.py gère la configuration du plugin : parsing du backend_settings depu
 
 ---
 
-## Slide 8 - Ma Solution : Gestion des Erreurs et Retry (1min)
+## Slide 11 - Ma Solution : Gestion des Erreurs et Retry (1min)
 
 ### Contenu visuel
 - **Exponential Backoff** :
@@ -284,7 +295,7 @@ Les logs sont structurés et clairs : à chaque étape, on log ce qui se passe, 
 
 ---
 
-## Slide 9 - Ma Solution : Mise en valeur du travail (1min)
+## Slide 12 - Ma Solution : Mise en valeur du travail (1min)
 
 ### Contenu visuel
 - **Réalisations principales** :
@@ -326,7 +337,7 @@ Cinquièmement : documentation complète. README avec exemples, diagrammes d'arc
 
 ---
 
-## Slide 10 - Démo (2min)
+## Slide 13 - Démo (2min)
 
 ### Contenu visuel
 - **Scénario démo** : "Ajout d'un utilisateur Waldur → Création automatique dans Keystone"
@@ -385,7 +396,7 @@ Si Alice se connecte maintenant à l'interface Horizon d'OpenStack ou utilise le
 
 ---
 
-## Slide 11 - Debugging Story (1min 30s)
+## Slide 14 - Debugging Story (1min 30s)
 
 ### Contenu visuel
 - **Problème 1 : Network Policy & Ingress RabbitMQ**
@@ -420,7 +431,7 @@ Troisième problème : backend_id trop long. Symptôme : erreur 'ValueError: bac
 
 ---
 
-## Slide 12 - Conclusion (1min)
+## Slide 15 - Conclusion (1min)
 
 ### Contenu visuel
 - **Compétences acquises** :
