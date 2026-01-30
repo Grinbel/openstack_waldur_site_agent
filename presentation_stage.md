@@ -4,56 +4,90 @@
 
 ---
 
-## Slide 1 - Accroche (30s)
+## Slide 1 - Accroche CRD (30s)
 
 ### Contenu visuel
 - **Titre** : "Déploiment de waldur pour la mise en marche du Cloud Recherche et Données"
 - **Sous-titre** : "Développement d'un plugin OpenStack pour waldur pour la synchronisation en temps réel des bases utilisateurs"
 - Image : Diagramme simple montrant Waldur ↔ OpenStack avec une flèche "temps réel"
+Présentation de Stage - Développement d'un plugin OpenStack pour waldur
+Stagiaire Cloud Engineer - ISDM/CRD (Cloud recherche et données)
+Durée : 10 minutes
+Slide 1 - Accroche (30s)
+Contenu visuel
 
+    Titre : "Déploiment de waldur pour la mise en marche du Cloud Recherche et Données"
+    Sous-titre : "Développement d'un plugin OpenStack pour waldur pour la synchronisation en temps réel des bases utilisateurs"
+    Image : Diagramme simple montrant Waldur ↔ OpenStack avec une flèche "temps réel"
 ### Script
-Le projet Cloud recherche et données est un projet visant à mettre en commun les infrastructures informatiques de 6 universités françaises pour créer un Cloud Fédéral. Outre la mutualisation des ressources informatiques, Ce projet ambitionne de démocratiser l'usage du Cloud et des pratiques DevOps dans le milieu de la recherche francaise et à faire monter en compétence les utilisateurs, que ce soit les chercheurs, les administrateurs système, les ingénieurs et les techniciens.
+Le projet Cloud recherche et données est un projet visant à mettre en commun les infrastructures informatiques de plusieurs Universités françaises tel que Reims, Toulouse et Montpellier, pour créer un Cloud Fédéral. 
+Outre la mutualisation des ressources informatiques, Ce projet ambitionne de démocratiser l'usage du Cloud et des pratiques DevOps dans le milieu de la recherche francaise et à faire monter en compétence les utilisateurs, que ce soit les chercheurs, les administrateurs système ou les ingénieurs.
 
-Pour réussir à mettre en commun les ressources de plusieurs universités réparties sur le territoire, le CRD avait besoin d'une solution logicielle qui permettent à la fois de:
-- Se connecter avec plusieures technologies de l'ecosysteme et qui soit open-source et souverainne.
-- Centraliser en un seul endroit l'offre des différents poles qui vont constituer le CRD.
-- Offrir aux utilisateurs et administrateurs une interface de gestion et d'exploitation intuitive et facile à adopter.
+## Slide 2 - Contexte : ISDM (30s)
+### script
+Dans le cadre de cette mission j'ai été rattaché à l'institut des sciences et de la données de Montpellier, qui est un acteur majeur dans le domaine du HPC (calcul haute performance), de l'IA et des technologies cloud à Montpellier.
+
+
 
 
 ---
 
-## Slide 2 - Contexte : ISDM (45s)
-### script
-### contenu visuel
 
-## Slide 3 - Le Projet CRD
-### script
-### contenu visuel
-Contexte, Problématique et Solution (45s)
-
-## Slide 4 - La problématique
+## Slide 3 - La problématique
 ### Script
+
+Pour réussir à mettre en commun les ressources de plusieurs universités réparties sur le territoire, le CRD avait besoin d'une solution logicielle qui puisse à la fois:
+- S'interfacer avec plusieures technologies existantes telle que OpenStack, VMware et SLURM
+- qui soit open-source pour garantir l'indépendance du projet.
+- Centraliser en un seul endroit l'offre des différents poles qui vont constituer le CRD.
+- Offrir aux utilisateurs et administrateurs une interface de gestion intuitive et facile à adopter.
+
 Des plateformes comme Openstack, sont déja largement utilisé en France tant dans le domaine privé que public pour offrir des services clouds.
 Mais ces solutions ne répondent pas aux besoins spécifiques des institutions académiques et de leur fonctionnement.
 
-Le choix du CRD s'est porté sur Waldur, une solution logiciel compléte qui permet de cocher toutes les cases. C'est la brique manquante entre les ressources informatique et la gouvernance.
-
-### Contenu visuel
-Crée
 
 ---
 
-## Slide 5 - Solution Fonctionelle: Waldur (45s)
+## Slide 4 - Solution Fonctionelle: Waldur (45s)
 ### script
+
+Le choix du CRD s'est porté sur Waldur, une solution logiciel OpenSource développée en Europe par OpenNode en collaboration avec l'université Tartu en Estonie, et qui permet de cocher toutes les cases du cahier des charges CRD. C'est la brique manquante entre les ressources informatique et la gouvernance.
+
 ### Contenu visuel
 - **Waldur** : Interface web moderne = "Marketplace Cloud Multi-tenant"
 - **Le besoin** : Cloud fédéré pour 6 universités françaises
 - **Le problème** : Plugin de base = utilisateurs enfermés dans Waldur
 
 
-## Slide 6 - Le challenge technique: Remplacer le plugin natif de waldur (45s)
+## Slide 5 - Structure fonctionnelle de Waldur (45s)
 ### script
-Le plugin Waldur de base créait un seul compte machine sur OpenStack. Résultat : tous les utilisateurs Waldur restent dans la base Waldur, partagent le même compte OpenStack. Pour nous, c'était inacceptable : on veut que chaque utilisateur Waldur ait son propre compte OpenStack, avec sa propre identité, ses propres permissions. Objectif : ne pas enfermer les gens dans Waldur - ils doivent pouvoir utiliser OpenStack directement s'ils le souhaitent, avec leurs propres outils."
+
+
+L'un des points forts de Waldur est qu'il adopte une Structure organisationnelle  → Organisations / Projets / Utilisateurs / ressources
+
+Waldur embarque nativement des outils à destination des administrateurs pour gérer les Crédits, quotas, et les alertes de dépassement
+Il permet aussi aux équipes nombreuses d'avoir une Délégation maîtrisée et une Gestion des rôles trés fine.
+Pour les chercheurs, Waldur propose une marketplace de Self-service, qui réduit à presque zéro les échanges et délais inutiles par email. avec d'un coté leurs administrateurs et les équipes techniques censées leur déployer des ressources. 
+        → Les chercheurs commandent d, les admins gardent le contrôle, et les ressources sont automatiquement provisionnées.
+et Enfin; la Traçabilité est complète → Plusieurs fonctionnalités permettent d'avoir un Reporting pour les tutelles et les financeurs
+
+## Slide 6 - Architecture technique (45s)
+### script
+ Cette slide montre l'architecture globale de Waldur. On a une séparation classique en trois couches.
+L'utilisateur interagit avec HomePort, l'interface web en React. HomePort communique avec MasterMind via API REST — c'est le cœur de Waldur, il contient toute la logique métier : gestion des projets, des utilisateurs, des quotas.
+Les données sont persistées dans PostgreSQL. Pour les opérations longues — comme provisionner une VM ou synchroniser des utilisateurs — MasterMind délègue à Celery, un système de tâches asynchrones. RabbitMQ sert de broker : il fait la file d'attente entre MasterMind et les workers Celery.
+Enfin, le module site agent, qui permet de connecter des plugins pour apporter de la personalisation.
+
+
+## Slide 7 - Le challenge technique: Remplacer le plugin natif de waldur pour OpenStack (45s)
+### script
+Le module natif Openstack de Waldur, créait un seul compte machine sur OpenStack. 
+Résultat : tous les utilisateurs Waldur restent dans la base Waldur, partagent le même compte OpenStack. 
+Alors qu'on veut que chaque utilisateur Waldur ait son propre compte OpenStack, avec sa propre identité, ses propres permissions. 
+
+L'Objectif est de ne pas enfermer les gens dans Waldur - 
+ils doivent pouvoir utiliser OpenStack directement s'ils le souhaitent, avec leurs propres outils."
+
 "Pourquoi développer un plugin custom ? Trois raisons.
 
 Premièrement : avoir le plein contrôle sur le comportement du plugin et comment on synchronise entre Waldur et OpenStack.
