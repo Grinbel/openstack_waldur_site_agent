@@ -3,6 +3,11 @@
 ### Durée : 10 minutes
 
 ---
+Intro
+« Bonjour, je m’appelle Arcene, étudiant à 42.
+Pendant six mois, j’ai travaillé à l’Université de Montpellier sur un projet de cloud de recherche.
+Je me suis concentré sur Waldur, une plateforme de gestion de ressources cloud, pour laquelle j’ai développé un plugin de synchronisation automatique des utilisateurs avec OpenStack.
+Dans cette présentation, je vais vous montrer le contexte, l’architecture, et ce que j’ai réalisé. »
 
 ## Slide 1 - Accroche CRD (30s)
 
