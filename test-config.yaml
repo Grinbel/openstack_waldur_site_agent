@@ -11,8 +11,8 @@ offerings:
     waldur_offering_uuid: "${WALDUR_OFFERING_UUID}"
 
     # Configuration SSL/TLS pour l'API Waldur et WebSocket
-    verify_ssl: false                           # Accepter les certificats auto-signés
-    websocket_use_tls: false                    # Désactiver TLS pour WebSocket (test)
+    verify_ssl: "/home/debian/openstack_waldur_site_agent/custom-ca-bundle.pem"                           # Accepter les certificats auto-signés
+    websocket_use_tls: true                    # Désactiver TLS pour WebSocket (test)
 
     # ========================================================================
     # BACKEND - Configuration du plugin OpenStack
@@ -55,21 +55,21 @@ offerings:
         name: "vCPU"
         measured_unit: "vcpu"
         description: "Virtual CPU cores"
-        accounting_type: "usage"
+        accounting_type: "limit"
         label: "vCPU"
       RAM:
         type: "RAM"
         name: "RAM"
         measured_unit: "Go"
         description: "Memory in Gigabytes"
-        accounting_type: "usage"
+        accounting_type: "limit"
         label: "RAM"
       Stockage_bande:
         type: "Stockage_bande"
         name: "Stockage_bande"
         measured_unit: "Go"
         description: "Tape storage in Gigabytes"
-        accounting_type: "usage"
+        accounting_type: "limit"
         label: "Stockage bande"
       Stockage_chaud:
         type: "Stockage_chaud"

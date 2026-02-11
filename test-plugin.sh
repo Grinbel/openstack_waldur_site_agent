@@ -99,11 +99,36 @@ echo ""
 # Étape 5 : Tester la connexion Waldur API
 # ============================================================================
 echo -e "${YELLOW}[5/7] Test de connexion à Waldur API...${NC}"
+echo -e "OPENSTACK VERIFY SSL MODE = $OPENSTACK_VERIFY_SSL"
 
-HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
+CURL_INSECURE=""
+if [ "${OPENSTACK_VERIFY_SSL,,}" = "false" ]; then
+    CURL_INSECURE="--insecure"
+fi
+
+RESPONSE=$(curl -sS \
+    -w "\n---CURL_META---\nhttp_code=%{http_code}\nhttp_version=%{http_version}\ntime_namelookup=%{time_namelookup}s\ntime_connect=%{time_connect}s\ntime_appconnect=%{time_appconnect}s\ntime_starttransfer=%{time_starttransfer}s\ntime_total=%{time_total}s\nremote_ip=%{remote_ip}\nremote_port=%{remote_port}\nscheme=%{scheme}\nssl_verify_result=%{ssl_verify_result}\nsize_download=%{size_download} bytes\nsize_header=%{size_header} bytes\ncontent_type=%{content_type}\nurl_effective=%{url_effective}\nnum_redirects=%{num_redirects}" \
     -H "Authorization: Token ${WALDUR_API_TOKEN}" \
     "${WALDUR_API_URL}/configuration/" \
-    ${OPENSTACK_VERIFY_SSL:+--insecure})
+    $CURL_INSECURE)
+
+RESPONSE_BODY=$(echo "$RESPONSE" | sed '/^---CURL_META---$/,$d') #supp les meta with d
+CURL_META=$(echo "$RESPONSE" | sed -n '/^---CURL_META---$/,$p' | tail -n +2) # -n no default print, and p prints only this, tail to start from 2nd line 
+HTTP_CODE=$(echo "$CURL_META" | grep '^http_code=' | cut -d= -f2) # cut set delemiter to = then take field 2
+
+echo -e "${BLUE}--- Curl transfer details ---${NC}"
+echo "$CURL_META"
+echo -e "${BLUE}--- Response body ---${NC}"
+echo "$RESPONSE_BODY" | python3 -c "
+import sys, json
+try:
+    data = json.load(sys.stdin) # get input
+    print(json.dumps(data, indent=2)) # print json format data input
+except json.JSONDecodeError as e: # capture json decoding err
+    print(f"parsing error: {e.msg} at line {e.lineno} col {e.colno}")
+    #print(sys.stdin.read())
+" 2>/dev/null || echo "$RESPONSE_BODY"
+echo -e "${BLUE}-----------------------------${NC}"
 
 if [ "$HTTP_CODE" = "200" ]; then
     echo -e "${GREEN}✓ Connexion Waldur API réussie (HTTP $HTTP_CODE)${NC}"

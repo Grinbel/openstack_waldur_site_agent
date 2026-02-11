@@ -34,10 +34,7 @@ MANIFEST
 
 # Virtual environments
 .venv
-.env
 venv
-env
-ENV
 
 # IDE
 .vscode/
@@ -45,7 +42,6 @@ ENV
 *.swp
 *.swo
 *~
-.DS_Store
 *.sublime-project
 *.sublime-workspace
 
@@ -55,17 +51,29 @@ ENV
 htmlcov/
 .tox/
 .hypothesis/
-.pytest_cache
 
 # Logs
 *.log
 logs/
 
-# Sensitive configuration files
+# Sensitive configuration files (contain real credentials/tokens)
+test.env
 test-config.yaml
+test-config-final.yaml
 *.secret
 credentials.json
 secrets/
+
+# TLS/SSL certificates
+*.pem
+tls-certificates/
+custom-ca-bundle.pem
+
+# Presentation files (personal, not part of the plugin)
+prez.md
+prez1.md
+stage_prez.md
+presentation_stage.md
 
 # OS
 .DS_Store
@@ -74,5 +82,4 @@ Thumbs.db
 # Temporary files
 *.tmp
 *.bak
-*.swp
 .temp/

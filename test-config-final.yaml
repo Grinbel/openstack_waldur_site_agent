@@ -6,13 +6,13 @@
 
 offerings:
   - name: "openstack offering"
-    waldur_api_url: "https://waldur.cloud-esr.fr/"
-    waldur_api_token: "76750aa849e72e88952628243460af0eb1aeeb39"
+    waldur_api_url: "https://waldur.cloud-esr.fr/api"
+    waldur_api_token: "79efdc1b890191840fdbfbd81b72ac760bd9e599"
     waldur_offering_uuid: "d9008b5aa13c48b99694649e2ec9895b"
 
     # Configuration SSL/TLS pour l'API Waldur et WebSocket
-    verify_ssl: false                           # Accepter les certificats auto-signés
-    websocket_use_tls: false                    # Désactiver TLS pour WebSocket (test)
+    verify_ssl: "/home/debian/openstack_waldur_site_agent/custom-ca-bundle.pem"                           # Accepter les certificats auto-signés
+    websocket_use_tls: true                    # Désactiver TLS pour WebSocket (test)
 
     # ========================================================================
     # BACKEND - Configuration du plugin OpenStack
@@ -32,7 +32,7 @@ offerings:
       default_role: "_member_"
       create_users_if_not_exist: True
       sync_user_emails: True
-      verify_ssl: False
+      verify_ssl: True
 
       # Extra settings for testing
       #default_account: "root" # Default parent account name in SLURM cluster
@@ -55,21 +55,21 @@ offerings:
         name: "vCPU"
         measured_unit: "vcpu"
         description: "Virtual CPU cores"
-        accounting_type: "usage"
+        accounting_type: "limit"
         label: "vCPU"
       RAM:
         type: "RAM"
         name: "RAM"
         measured_unit: "Go"
         description: "Memory in Gigabytes"
-        accounting_type: "usage"
+        accounting_type: "limit"
         label: "RAM"
       Stockage_bande:
         type: "Stockage_bande"
         name: "Stockage_bande"
         measured_unit: "Go"
         description: "Tape storage in Gigabytes"
-        accounting_type: "usage"
+        accounting_type: "limit"
         label: "Stockage bande"
       Stockage_chaud:
         type: "Stockage_chaud"
@@ -99,8 +99,8 @@ offerings:
     # Nécessite RabbitMQ accessible depuis le cluster en websocket
     # IMPORTANT: Les noms de paramètres doivent correspondre au code Python
     stomp_enabled: true
-    stomp_ws_host: "195.220.87.17.nip.io"              # Nom corrigé: stomp_ws_host
-    stomp_ws_port: 80                # Nom corrigé: stomp_ws_port
+    stomp_ws_host: "waldur.cloud-esr.fr"              # Nom corrigé: stomp_ws_host
+    stomp_ws_port: 443                # Nom corrigé: stomp_ws_port
     stomp_ws_path: "/ws"               # Nom corrigé: stomp_ws_path (chemin WebSocket)
 
 # ============================================================================
