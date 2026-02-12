@@ -367,7 +367,7 @@ Dans les deux cas, l'agent obtient un objet `OrderDetails` contenant les limites
 
 ---
 
-## 3. TRAITEMENT DES COMMANDES PAR L'AGENT — Le flux complet
+## 3. TRAITEMENT DES COMMANDES PAR L'AGENT — flux complet
 
 Fichier : `/home/debian/wsa/waldur_site_agent/common/processors.py`
 
@@ -383,11 +383,11 @@ for order in orders:
     self.process_order_with_retries(order)
 ```
 
-Ceci récupère toutes les commandes en attente de Waldur pour cette offre. C'est comparable à une boucle `for` en C : on itère sur les commandes et on traite chacune d'elles.
+récupère toutes les commandes en attente de Waldur pour cette offre.
 
-### Étape 3.2 : process_order() (ligne 481)
+### Étape 3.2 : process_order() (ligne 481 susceptible de bouger, faire recherche dans le fichier en question)
 
-C'est le répartiteur principal. Logique simplifiée :
+répartiteur principal. Logique simplifiée :
 
 ```python
 def process_order(self, order):
@@ -417,16 +417,16 @@ def _process_create_order(self, order):
     waldur_resource = marketplace_provider_resources_retrieve.sync(
         uuid=order.marketplace_resource_uuid, client=self.waldur_rest_client
     )
-    # waldur_resource.limits contient les limites choisies par l'utilisateur !
+    # waldur_resource.limits contient les limites choisies par l'utilisateur 
 
-    # Créer la ressource dans le backend (projet OpenStack)
+    # Créer la ressource dans le backend
     backend_resource_info = self._create_resource(waldur_resource, user_context)
     return True
 ```
 
 ### Étape 3.4 : _create_resource() (ligne 574)
 
-C'est un point critique — cette méthode crée la ressource backend et renvoie les limites à Waldur :
+La méthode crée la ressource backend et renvoie les limites à Waldur :
 
 ```python
 def _create_resource(self, waldur_resource, user_context):
@@ -434,7 +434,7 @@ def _create_resource(self, waldur_resource, user_context):
     backend_resource_info = self._create_resource_with_uniqueness_check(
         waldur_resource, user_context
     )
-    # backend_resource_info.backend_id = UUID du projet OpenStack
+    # backend_resource_info.backend_id = UUID du projet OpenStack à envoyer vers waldur 
     # backend_resource_info.limits = dict des waldur_limits provenant de _collect_resource_limits()
 
     # 2. Indiquer à Waldur quel backend_id suivre
@@ -465,12 +465,12 @@ C'est la méthode cadre du `BaseBackend`. Elle orchestre :
 
 ```python
 def create_resource_with_id(self, waldur_resource, resource_backend_id, user_context):
-    # Étape A : Hook pré-création (sans effet pour OpenStack)
+    # Étape A : Hook pré-création (sans effet pour OpenStack pour l'instant)
     self._pre_create_resource(waldur_resource, user_context)
 
     # Étape B : Créer la ressource backend réelle
     #   Pour OpenStack : crée un projet Keystone
-    #   Appelle _create_backend_resource() → votre surcharge dans le plugin → _create_resource_in_backend()
+    #   Appelle _create_backend_resource() → notre surcharge dans le plugin → _create_resource_in_backend()
     project_backend_id = self._get_project_backend_id(waldur_resource.project_slug)
     self._create_backend_resource(resource_backend_id, waldur_resource.name, ...)
 
@@ -478,20 +478,20 @@ def create_resource_with_id(self, waldur_resource, resource_backend_id, user_con
     waldur_limits = self._setup_resource_limits(resource_backend_id, waldur_resource)
 
     # Étape D : Hook post-création
-    self.post_create_resource(backend_resource_info, waldur_resource, user_context)
+    self.post_create_resource(backend_resource_info, waldur_resource, user_context) # vérifier surcharge
 
     return BackendResourceInfo(backend_id=resource_backend_id, limits=waldur_limits)
 ```
 
-### Étape 3.7 : _setup_resource_limits() (ligne 284 dans backends.py)
+### Étape 3.7 : _setup_resource_limits() (ligne 284 dans backends.py +/-)
 
 ```python
 def _setup_resource_limits(self, resource_backend_id, waldur_resource):
-    # Appeler la méthode ABSTRAITE que votre plugin doit implémenter
+    # Appeler la méthode ABSTRAITE que notre plugin doit implémenter
     resource_backend_limits, waldur_limits = self._collect_resource_limits(waldur_resource)
 
     if not resource_backend_limits:
-        return {}  # ← VOTRE PLUGIN ACTUEL S'ARRÊTE ICI (dicts vides)
+        return {}  # ← notre PLUGIN ACTUEL S'ARRÊTE ICI (dicts vides)
 
     # Appliquer les limites au backend (quotas Nova/Cinder)
     self.client.set_resource_limits(resource_backend_id, resource_backend_limits)
@@ -499,39 +499,37 @@ def _setup_resource_limits(self, resource_backend_id, waldur_resource):
     return waldur_limits  # Ceux-ci sont renvoyés à Waldur
 ```
 
-C'est la lacune critique. Votre `_collect_resource_limits()` actuel à `backends.py:381` renvoie `{}, {}`, donc aucune limite n'est jamais appliquée.
+Implémenter `_collect_resource_limits()` actuel à `backends.py:381` renvoie `{}, {}`, pour que les limites soient appliquée.
 
 ---
 
-## 4. COMMENT FONCTIONNENT LES LIMITES — L'implémentation de référence SLURM
+## 4. implémentation de référence SLURM
 
-Fichier : `/home/debian/wsa/plugins/slurm/waldur_site_agent_slurm/backend.py`, ligne 157
-
-Le plugin SLURM montre exactement comment implémenter `_collect_resource_limits()` :
+Fichier : `/home/debian/wsa/plugins/slurm/waldur_site_agent_slurm/`
 
 ```python
 def _collect_resource_limits(self, waldur_resource):
-    allocation_limits = {}  # Limites à définir sur le backend (SLURM/OpenStack)
+    allocation_limits = {}
 
-    # 1. Obtenir les limites basées sur l'usage depuis la config backend_components
+    # depuis la config backend_components ? 
     usage_based_limits = get_usage_based_limits(self.backend_components)
-    #    ex. {"cpu": 600000, "mem": 614400}  (limit * unit_factor)
+    ex. {"cpu": 600000, "mem": 614400}  (limit * unit_factor)
 
-    # 2. Trouver les composants basés sur les limites (où accounting_type == "limit")
+    # Trouver les composants basés sur les limites (où accounting_type == "limit")
     limit_based_components = [
         component for component, data in self.backend_components.items()
         if data["accounting_type"] == "limit"
     ]
 
-    # 3. Obtenir les limites choisies par l'utilisateur depuis la ressource Waldur
+    # Obtenir les limites choisies par l'utilisateur depuis la ressource Waldur
     waldur_resource_limits = waldur_resource.limits.to_dict()
     #    ex. {"vcpu": 20, "ram": 51200, "storage": 100}
     #    Ce sont les valeurs que l'UTILISATEUR a choisies sur le frontend !
 
-    # 4. Pour les composants basés sur l'usage : utiliser les limites de la config
+    # Pour les composants basés sur l'usage : utiliser les limites de la config
     allocation_limits.update(usage_based_limits)
 
-    # 5. Pour les composants basés sur les limites : utiliser les limites de la ressource Waldur × unit_factor
+    # Pour les composants basés sur les limites : utiliser les limites de la ressource Waldur × unit_factor
     for component_key in limit_based_components:
         if component_key in waldur_resource_limits:
             allocation_limits[component_key] = (
@@ -539,42 +537,34 @@ def _collect_resource_limits(self, waldur_resource):
                 * self.backend_components[component_key]["unit_factor"]
             )
 
-    # 6. Définir les limites Waldur basées sur l'usage au maximum configuré
+    # Définir les limites Waldur basées sur l'usage au maximum configuré
     for component_key in usage_based_limits:
         waldur_resource_limits[component_key] = self.backend_components[component_key]["limit"]
 
     return allocation_limits, waldur_resource_limits
 ```
 
-Explication pour ceux ayant un background C/C++ :
-
-Pensez à `backend_components` comme une définition de structure configurée en YAML :
-
-```c
-// En termes C, c'est comme un tableau de structures de configuration :
+```
 struct ComponentConfig {
     char* name;           // "vcpu", "ram", "storage"
     char* measured_unit;  // "cores", "GB", "TB"
     char* accounting_type;// "limit" ou "usage"
     int   limit;          // valeur maximale dans la config
-    int   unit_factor;    // multiplicateur de conversion
+    int   unit_factor;    // multiplicateur de conversion ?
     char* label;          // nom d'affichage
 };
 ```
 
-- `accounting_type == "limit"` : L'utilisateur choisit un maximum. C'est comparable à `malloc(taille_choisie_par_utilisateur)` — l'utilisateur décide de la quantité souhaitée. La ressource est facturée à un tarif fixe par unité.
-- `accounting_type == "usage"` : Le système suit la consommation réelle. C'est comparable au comptage des octets de `read()` — vous payez ce que vous consommez réellement.
-
-La fonction renvoie un tuple (en termes C, une structure à deux membres) :
+- `accounting_type == "limit"` : L'utilisateur choisit un maximum. 
+- `accounting_type == "usage"` : Le système suit la consommation réelle.
 - `allocation_limits` : ce qu'il faut définir sur le backend réel (quotas OpenStack)
 - `waldur_limits` : ce qu'il faut rapporter à Waldur pour le suivi/facturation
 
 ---
 
-## 5. COMMENT FONCTIONNE LA MISE À JOUR DES LIMITES
+## 5. MISE À JOUR DES LIMITES
 
 Fichier : `/home/debian/wsa/waldur_site_agent/common/processors.py`, ligne 788
-
 Lorsqu'un utilisateur modifie les limites (ex. augmente les vCPU de 20 à 40) :
 
 ```python
@@ -592,7 +582,7 @@ def _process_update_order(self, order):
     )
 ```
 
-Ceci appelle `BaseBackend.set_resource_limits()` (ligne 427), qui appelle `self.client.set_resource_limits()` — votre méthode `OpenStackClient` à `openstack_client.py:373`, qui actuellement ne fait qu'écrire un avertissement dans les logs.
+Ceci appelle `BaseBackend.set_resource_limits()` (ligne 427), qui appelle `self.client.set_resource_limits()` — notre méthode `OpenStackClient` à `openstack_client.py:373`, qui actuellement ne fait qu'écrire un avertissement dans les logs.
 
 ---
 
@@ -600,7 +590,7 @@ Ceci appelle `BaseBackend.set_resource_limits()` (ligne 427), qui appelle `self.
 
 Fichier : `/home/debian/wsa/waldur_site_agent/common/processors.py`, lignes 1490-1782
 
-Le `OfferingReportProcessor` s'exécute périodiquement (configuré via `WALDUR_SITE_AGENT_REPORT_PERIOD_MINUTES`).
+Le `OfferingReportProcessor` s'exécute périodiquement (configuré via `WALDUR_SITE_AGENT_REPORT_PERIOD_MINUTES` a voir equivalent yaml).
 
 ### Étape 6.1 : Récupérer la ressource depuis le backend (ligne 1744)
 
@@ -622,9 +612,9 @@ Le `_get_usage_report()` doit renvoyer un dict structuré comme suit :
 {
     "project-backend-id": {
         "TOTAL_ACCOUNT_USAGE": {
-            "vcpu": 150.5,     # total d'heures-vCPU consommées
-            "ram": 25600.0,    # total d'heures-Go de RAM consommées
-            "storage": 50.0,   # total d'heures-To de stockage consommées
+            "vcpu": 150.5,     # total d'heures-vCPU consommées ?
+            "ram": 25600.0,    # total d'heures-Go de RAM consommées ? 
+            "storage": 50.0,   # total d'heures-To de stockage consommées ?
         },
         "user1@example.com": {
             "vcpu": 100.0,
@@ -686,7 +676,8 @@ Waldur Mastermind utilise :
 - Pour les composants `"usage"` : `charges = montant_utilisation × prix_par_unité`
 - Pour les composants `"limit"` : `charges = montant_limite × prix_par_unité × période_de_temps`
 
-L'agent ne calcule pas la facturation — il ne fait que rapporter l'utilisation brute. Waldur Mastermind gère le calcul financier basé sur la tarification du plan.
+L'agent ne calcule pas la facturation — il ne fait que rapporter l'utilisation brute. 
+Waldur Mastermind gère le calcul financier basé sur la tarification du plan.
 
 ---
 
@@ -718,15 +709,15 @@ backend_components:
     label: "Storage"
 ```
 
-- `accounting_type: "limit"` signifie que l'utilisateur choisit les valeurs maximales sur le formulaire de commande (vCPU, RAM, stockage)
-- `accounting_type: "usage"` signifie que le système rapporte la consommation réelle et facture en conséquence
+- `accounting_type: "limit"` l'utilisateur choisit les valeurs maximales sur le formulaire de commande (vCPU, RAM, stockage) normalement
+- `accounting_type: "usage"` le système rapporte la consommation réelle/ou configurée en backend et facture en conséquence
 - `unit_factor` : multiplicateur de conversion entre les unités Waldur et les unités backend
 
 Pour une facturation horaire basée sur l'utilisation réelle, il faudrait utiliser `accounting_type: "usage"` avec `measured_unit: "core-hours"`, etc.
 
 ---
 
-## 8. CE QUI MANQUE ACTUELLEMENT DANS VOTRE PLUGIN
+## 8. CE QUI MANQUE ACTUELLEMENT DANS NOTRE PLUGIN
 
 | Fonctionnalité | État actuel | Ce qui est nécessaire |
 |---|---|---|
@@ -740,7 +731,7 @@ Pour une facturation horaire basée sur l'utilisation réelle, il faudrait utili
 
 ---
 
-## 9. PLAN D'IMPLÉMENTATION — Ce que chaque méthode doit faire
+## 9. PLAN D'IMPLÉMENTATION
 
 ### _collect_resource_limits() dans backends.py
 
