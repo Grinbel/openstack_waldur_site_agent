@@ -4,6 +4,9 @@
 **To**: Waldur / waldur-site-agent Team
 
 **Subject**: New OpenStack backend plugin for the agent-- minor potential issues found in agent, questions, and contribution proposal
+
+Link to the repo: https://github.com/Grinbel/owsa_public/
+
 ---
 
 ## 1. Who am i & What i built
@@ -217,7 +220,8 @@ We found several SLURM-specific references in the generic agent code. Is there a
 Currently the SLURM plugin handles `unit_factor` conversion in its own `set_resource_limits()` override (Issue #3). Should this be standardized in the agent's base layer so all plugins get it for free?
 
 
-### Q3: Are you interested in our plugin?
+### Q3: Once a user is synchronized on OpenStack side, can we send back custom Logs to the user on Waldur ? 
+### Q4: Are you interested in our plugin?
 
 We're building this for a potential production deployment. We'd love to:
 0. have your opinion on how a production ready plugin should look like, if this is the best way to interact with OpenStack in a custom way.
