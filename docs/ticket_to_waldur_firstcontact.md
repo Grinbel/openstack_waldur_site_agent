@@ -49,7 +49,7 @@ We have for know just a small POC and we seek your advices for the coming steps
 
 ## 2. Issues Found in waldur-site-agent
 
-During our implementation we studied the agent code and found some issues that affect our plugin and likely any non-SLURM backend. We present them below with file paths and line numbers for easy verification.
+During our implementation we studied the agent code and found some issues that affect our plugin and likely any non-SLURM backend. We present them below with file paths for easy verification.
 
 ---
 
@@ -72,24 +72,24 @@ We are aware also that the limit-period and limit amount can be applied on front
 
 | Fields of the OfferingComponentRequest
 
-| `billing_type`
-| `type`
-| `name`
-| `measured_unit`
-| `limit_amount`
-| **`unit_factor`**
-| **`min_value`** 
-| **`max_value`** 
-| **`max_available_limit`**
-| **`default_limit`**
-| **`description`**
-| **`limit_period`**
-| **`article_code`** 
-| **`is_boolean`** 
-| **`is_prepaid`**
-| **`overage_component`** 
-| **`min_prepaid_duration`** 
-| **`max_prepaid_duration`** 
+`billing_type`
+`type`
+`name`
+`measured_unit`
+`limit_amount`
+**`unit_factor`**
+**`min_value`** 
+**`max_value`** 
+**`max_available_limit`**
+**`default_limit`**
+**`description`**
+**`limit_period`**
+**`article_code`** 
+**`is_boolean`** 
+**`is_prepaid`**
+**`overage_component`** 
+**`min_prepaid_duration`** 
+**`max_prepaid_duration`** 
 
 
 **Proposal**: It would be great if the agent loads all this fields from the yaml config file and passes them to waldur, it would be event better to have more freedom on the fields we can display on the deployment page of the offering.
@@ -262,11 +262,11 @@ The agent's `load_components_to_waldur()` would read these and pass them through
 
 | # | Issue | Severity | Type |
 |---|-------|----------|------|
-| 1 | Only 5/18 fields sent to OfferingComponentRequest | Minor | Bug/Enhancement |
+| 1 | Only 5/18 fields sent to OfferingComponentRequest | Minor | Enhancement |
 | 2 | Limit-type components never updated | Medium | Bug |
-| 3 | No unit_factor conversion in UPDATE order flow | High | Bug |
-| 4 | Hardcoded "SLURM" in generic code | Low | Cleanup |
-| 5 | SLURM-specific docstrings in generic utils | Low | Cleanup |
+| 3 | No unit_factor conversion in UPDATE order flow | Minor | Bug |
+| 4 | Hardcoded "SLURM" in generic code | Minor | Cleanup |
+| 5 | SLURM-specific docstrings in generic utils | Minor | Cleanup |
 | 6 | Undocumented _collect_resource_limits contract | Medium | Documentation |
 
 ---
