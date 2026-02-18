@@ -1,4 +1,4 @@
-# Ticket: OpenStack Plugin for waldur-site-agent -- Collaboration Request
+# OpenStack Plugin for waldur-site-agent -- Feedback/collaboration Request
 
 **From**: Grinbel (waldur-site-agent-openstack)
 **To**: Waldur / waldur-site-agent Team
