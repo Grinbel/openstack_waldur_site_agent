@@ -1,248 +1,152 @@
 #!/bin/bash
 # ============================================================================
-# Script de test du plugin OpenStack pour waldur-site-agent
+# Test script for the OpenStack plugin — monorepo layout (owsapro/)
 # ============================================================================
 # Usage:
-#   1. Remplir test.env avec vos vraies valeurs
-#   2. chmod +x test-plugin.sh
-#   3. ./test-plugin.sh
+#   ./test-plugin.sh           — full checks + load components
+#   ./test-plugin.sh -r        — quick: regenerate config + launch agent
+#   ./test-plugin.sh -r -m membership-sync  — quick with different mode
 # ============================================================================
 
-set -e  # Arrêter en cas d'erreur
+set -e
 
-# Couleurs pour l'output
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[1;33m'
 BLUE='\033[0;34m'
-NC='\033[0m' # No Color
+NC='\033[0m'
 
-echo -e "${BLUE}============================================================================${NC}"
-echo -e "${BLUE}Test du plugin waldur-site-agent-openstack${NC}"
-echo -e "${BLUE}============================================================================${NC}"
-echo ""
+PLUGIN_DIR="$(cd "$(dirname "$0")" && pwd)"
+AGENT_DIR="$(cd "$PLUGIN_DIR/../waldur-site-agent" && pwd)"
+AGENT_VENV="$AGENT_DIR/.venv"
 
-# ============================================================================
-# Étape 1 : Vérifier que test.env existe et est rempli
-# ============================================================================
-echo -e "${YELLOW}[1/7] Vérification de test.env...${NC}"
+# -- Parse flags --
+QUICK_RUN=false
+AGENT_MODE="event_process"
 
-if [ ! -f "test.env" ]; then
-    echo -e "${RED}❌ Fichier test.env introuvable!${NC}"
-    echo "Créez le fichier test.env et remplissez-le avec vos credentials."
-    exit 1
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -r|--run)   QUICK_RUN=true; shift ;;
+        -m)         AGENT_MODE="$2"; shift 2 ;;
+        *)          echo -e "${RED}Unknown flag: $1${NC}"; exit 1 ;;
+    esac
+done
+
+# -- Quick run: envsubst + launch agent --
+if [ "$QUICK_RUN" = true ]; then
+    source "$PLUGIN_DIR/test.env"
+    envsubst < "$PLUGIN_DIR/test-config.yaml" > "$PLUGIN_DIR/test-config-final.yaml"
+    echo -e "${GREEN}Config regenerated.${NC} Launching agent in ${YELLOW}${AGENT_MODE}${NC} mode..."
+    exec "$AGENT_VENV/bin/waldur_site_agent" --mode "$AGENT_MODE" -c "$PLUGIN_DIR/test-config-final.yaml"
 fi
 
-source test.env
-
-if [ -z "$WALDUR_API_TOKEN" ] || [ "$WALDUR_API_TOKEN" = "VOTRE_TOKEN_ICI" ]; then
-    echo -e "${RED}❌ test.env n'est pas rempli correctement!${NC}"
-    echo "Éditez test.env et remplacez les valeurs par défaut."
-    exit 1
-fi
-
-echo -e "${GREEN}✓ test.env chargé${NC}"
+# ============================================================================
+# Full checks
+# ============================================================================
+echo -e "${BLUE}========================================${NC}"
+echo -e "${BLUE}  waldur-site-agent-openstack — checks${NC}"
+echo -e "${BLUE}========================================${NC}"
 echo ""
 
-# ============================================================================
-# Étape 2 : Vérifier que le venv existe
-# ============================================================================
-echo -e "${YELLOW}[2/7] Vérification de l'environnement Python...${NC}"
-
-if [ ! -d ".venv" ]; then
-    echo -e "${YELLOW}Création du venv...${NC}"
-    uv venv
+# -- [1/5] test.env --
+echo -e "${YELLOW}[1/5] Loading test.env...${NC}"
+if [ ! -f "$PLUGIN_DIR/test.env" ]; then
+    echo -e "${RED}FAIL: test.env not found${NC}"; exit 1
 fi
+source "$PLUGIN_DIR/test.env"
+for VAR in WALDUR_API_TOKEN OPENSTACK_AUTH_URL OPENSTACK_PASSWORD; do
+    if [ -z "${!VAR}" ]; then
+        echo -e "${RED}FAIL: $VAR is empty in test.env${NC}"; exit 1
+    fi
+done
+echo -e "${GREEN}OK${NC}"
 
-source .venv/bin/activate
+# -- [2/5] Agent venv --
+echo -e "${YELLOW}[2/5] Agent venv...${NC}"
+if [ ! -d "$AGENT_VENV" ]; then
+    echo -e "${RED}FAIL: venv not found at $AGENT_VENV${NC}"; exit 1
+fi
+source "$AGENT_VENV/bin/activate"
+echo -e "${GREEN}OK $(python --version)${NC}"
 
-echo -e "${GREEN}✓ venv activé${NC}"
-echo ""
-
-# ============================================================================
-# Étape 3 : Installer les dépendances
-# ============================================================================
-echo -e "${YELLOW}[3/7] Installation des dépendances...${NC}"
-
-# Installer le plugin en mode éditable
-echo -e "${YELLOW}Installation du plugin OpenStack en mode éditable...${NC}"
-uv pip install -e . ".[dev]"
-
-# Installer waldur-site-agent
-if ! command -v waldur_site_agent &> /dev/null; then
-    echo -e "${YELLOW}Installation de waldur-site-agent depuis GitHub...${NC}"
-    uv pip install git+https://github.com/waldur/waldur-site-agent.git@main
+# -- [3/5] Plugin discovery --
+echo -e "${YELLOW}[3/5] Plugin discovery...${NC}"
+if python -c "from importlib.metadata import entry_points; assert any(ep.name == 'openstack' for ep in entry_points(group='waldur_site_agent.backends'))" 2>/dev/null; then
+    echo -e "${GREEN}OK openstack backend found${NC}"
 else
-    echo -e "${GREEN}✓ waldur-site-agent déjà installé (utilisation du cache)${NC}"
+    echo -e "${RED}FAIL: openstack backend not in entry_points. Run: uv pip install -e $PLUGIN_DIR${NC}"; exit 1
 fi
 
-echo -e "${GREEN}✓ Dépendances installées${NC}"
-echo ""
-
-# ============================================================================
-# Étape 4 : Vérifier que le plugin est découvert
-# ============================================================================
-echo -e "${YELLOW}[4/7] Vérification de la découverte du plugin...${NC}"
-
-BACKENDS=$(python -c "from importlib.metadata import entry_points; print([ep.name for ep in entry_points(group='waldur_site_agent.backends')])")
-
-if [[ $BACKENDS == *"openstack"* ]]; then
-    echo -e "${GREEN}✓ Plugin OpenStack découvert: $BACKENDS${NC}"
+# -- [4/5] Waldur API --
+echo -e "${YELLOW}[4/5] Waldur API...${NC}"
+echo -e "  WALDUR_API_URL:    $WALDUR_API_URL"
+echo -e "  WALDUR_VERIFY_SSL: $WALDUR_VERIFY_SSL"
+CURL_OPTS="-sS"
+if [ "${WALDUR_VERIFY_SSL,,}" = "false" ]; then
+    CURL_OPTS="$CURL_OPTS --insecure"
+    echo -e "  curl mode: ${YELLOW}--insecure${NC} (TLS verification disabled)"
+elif [ "${WALDUR_VERIFY_SSL,,}" != "true" ] && [ -f "$WALDUR_VERIFY_SSL" ]; then
+    CURL_OPTS="$CURL_OPTS --cacert $WALDUR_VERIFY_SSL"
+    echo -e "  curl mode: --cacert $WALDUR_VERIFY_SSL"
+elif [ "${WALDUR_VERIFY_SSL,,}" = "true" ]; then
+    echo -e "  curl mode: system CAs"
 else
-    echo -e "${RED}❌ Plugin OpenStack NON découvert!${NC}"
-    echo "Backends disponibles: $BACKENDS"
-    exit 1
+    echo -e "  ${RED}WARNING: WALDUR_VERIFY_SSL='$WALDUR_VERIFY_SSL' — not true/false and file not found${NC}"
 fi
-echo ""
-
-# ============================================================================
-# Étape 5 : Tester la connexion Waldur API
-# ============================================================================
-echo -e "${YELLOW}[5/7] Test de connexion à Waldur API...${NC}"
-echo -e "OPENSTACK VERIFY SSL MODE = $OPENSTACK_VERIFY_SSL"
-
-CURL_INSECURE=""
-if [ "${OPENSTACK_VERIFY_SSL,,}" = "false" ]; then
-    CURL_INSECURE="--insecure"
-fi
-
-RESPONSE=$(curl -sS \
-    -w "\n---CURL_META---\nhttp_code=%{http_code}\nhttp_version=%{http_version}\ntime_namelookup=%{time_namelookup}s\ntime_connect=%{time_connect}s\ntime_appconnect=%{time_appconnect}s\ntime_starttransfer=%{time_starttransfer}s\ntime_total=%{time_total}s\nremote_ip=%{remote_ip}\nremote_port=%{remote_port}\nscheme=%{scheme}\nssl_verify_result=%{ssl_verify_result}\nsize_download=%{size_download} bytes\nsize_header=%{size_header} bytes\ncontent_type=%{content_type}\nurl_effective=%{url_effective}\nnum_redirects=%{num_redirects}" \
+echo -e "  curl opts: $CURL_OPTS"
+HTTP_CODE=$(curl $CURL_OPTS -o /dev/null -w "%{http_code}" \
     -H "Authorization: Token ${WALDUR_API_TOKEN}" \
-    "${WALDUR_API_URL}/configuration/" \
-    $CURL_INSECURE)
-
-RESPONSE_BODY=$(echo "$RESPONSE" | sed '/^---CURL_META---$/,$d') #supp les meta with d
-CURL_META=$(echo "$RESPONSE" | sed -n '/^---CURL_META---$/,$p' | tail -n +2) # -n no default print, and p prints only this, tail to start from 2nd line 
-HTTP_CODE=$(echo "$CURL_META" | grep '^http_code=' | cut -d= -f2) # cut set delemiter to = then take field 2
-
-echo -e "${BLUE}--- Curl transfer details ---${NC}"
-echo "$CURL_META"
-echo -e "${BLUE}--- Response body ---${NC}"
-echo "$RESPONSE_BODY" | python3 -c "
-import sys, json
-try:
-    data = json.load(sys.stdin) # get input
-    print(json.dumps(data, indent=2)) # print json format data input
-except json.JSONDecodeError as e: # capture json decoding err
-    print(f"parsing error: {e.msg} at line {e.lineno} col {e.colno}")
-    #print(sys.stdin.read())
-" 2>/dev/null || echo "$RESPONSE_BODY"
-echo -e "${BLUE}-----------------------------${NC}"
-
+    "${WALDUR_API_URL}/configuration/")
 if [ "$HTTP_CODE" = "200" ]; then
-    echo -e "${GREEN}✓ Connexion Waldur API réussie (HTTP $HTTP_CODE)${NC}"
+    echo -e "${GREEN}OK HTTP $HTTP_CODE${NC}"
 else
-    echo -e "${RED}❌ Échec connexion Waldur API (HTTP $HTTP_CODE)${NC}"
-    echo "Vérifiez WALDUR_API_URL et WALDUR_API_TOKEN dans test.env"
-    exit 1
+    echo -e "${RED}FAIL: HTTP $HTTP_CODE — check WALDUR_API_URL / WALDUR_API_TOKEN${NC}"; exit 1
 fi
-echo ""
 
-# ============================================================================
-# Étape 6 : Tester la connexion OpenStack Keystone
-# ============================================================================
-echo -e "${YELLOW}[6/7] Test de connexion à OpenStack Keystone...${NC}"
+# -- [5/5] Keystone --
+echo -e "${YELLOW}[5/5] Keystone...${NC}"
+python << 'PYEOF'
+import sys, os
+from keystoneauth1.identity import v3
+from keystoneauth1 import session
 
-python << EOF
-import sys
+verify = os.environ.get("OPENSTACK_VERIFY_SSL", "True")
+if verify.lower() == "true": verify = True
+elif verify.lower() == "false": verify = False
+
+auth = v3.Password(
+    auth_url=os.environ["OPENSTACK_AUTH_URL"],
+    username=os.environ["OPENSTACK_USERNAME"],
+    password=os.environ["OPENSTACK_PASSWORD"],
+    project_name=os.environ["OPENSTACK_PROJECT_NAME"],
+    user_domain_name=os.environ["OPENSTACK_USER_DOMAIN_NAME"],
+    project_domain_name=os.environ["OPENSTACK_PROJECT_DOMAIN_NAME"],
+)
 try:
-    from keystoneauth1.identity import v3
-    from keystoneauth1 import session
-
-    auth = v3.Password(
-        auth_url="${OPENSTACK_AUTH_URL}",
-        username="${OPENSTACK_USERNAME}",
-        password="${OPENSTACK_PASSWORD}",
-        project_name="${OPENSTACK_PROJECT_NAME}",
-        user_domain_name="${OPENSTACK_USER_DOMAIN_NAME}",
-        project_domain_name="${OPENSTACK_PROJECT_DOMAIN_NAME}"
-    )
-    sess = session.Session(auth=auth, verify=${OPENSTACK_VERIFY_SSL})
-    token = sess.get_token()
-    print("✓ Connexion Keystone réussie (token obtenu)")
-    sys.exit(0)
+    token = session.Session(auth=auth, verify=verify).get_token()
+    print(f"OK token prefix: {token[:8]}...")
 except Exception as e:
-    print(f"❌ Échec connexion Keystone: {e}")
-    sys.exit(1)
-EOF
-
+    print(f"FAIL: {e}", file=sys.stderr); sys.exit(1)
+PYEOF
 if [ $? -ne 0 ]; then
-    echo -e "${RED}Vérifiez les credentials OpenStack dans test.env${NC}"
-    exit 1
+    echo -e "${RED}Check OpenStack credentials in test.env${NC}"; exit 1
 fi
-echo ""
+echo -e "${GREEN}OK${NC}"
 
-# ============================================================================
-# Étape 7 : Exécuter waldur_site_load_components
-# ============================================================================
-echo -e "${YELLOW}[7/7] Chargement des composants dans Waldur...${NC}"
-
-# Vérifier que envsubst est disponible
-if ! command -v envsubst &> /dev/null; then
-    echo -e "${RED}❌ envsubst n'est pas disponible!${NC}"
-    echo "Installez gettext: sudo apt-get install gettext"
-    exit 1
-fi
-
-# Substituer les variables d'environnement dans test-config.yaml
-echo -e "${YELLOW}Substitution des variables d'environnement...${NC}"
-envsubst < test-config.yaml > test-config-final.yaml
-
-if [ $? -ne 0 ]; then
-    echo -e "${RED}❌ Erreur lors de la substitution des variables${NC}"
-    rm -f test-config-final.yaml
-    exit 1
-fi
-
-echo -e "${GREEN}✓ Variables d'environnement substituées${NC}"
-
-# Lancer waldur_site_load_components avec le fichier substitué
-waldur_site_load_components -c test-config-final.yaml
-
-if [ $? -eq 0 ]; then
-    echo -e "${GREEN}✓ Composants chargés avec succès${NC}"
-    # Nettoyer le fichier temporaire
-else
-    echo -e "${RED}❌ Échec du chargement des composants${NC}"
-    # Garder le fichier pour déboguer
-    echo -e "${BLUE}Fichier de config (avec variables substituées): test-config-final.yaml${NC}"
-    rm -f test-config-final.yaml
-    exit 1
-fi
+# -- Load components --
 echo ""
+echo -e "${YELLOW}Loading components into Waldur...${NC}"
+envsubst < "$PLUGIN_DIR/test-config.yaml" > "$PLUGIN_DIR/test-config-final.yaml"
+waldur_site_load_components -c "$PLUGIN_DIR/test-config-final.yaml"
+echo -e "${GREEN}Done.${NC}"
 
-# ============================================================================
-# Résumé et prochaines étapes
-# ============================================================================
-echo -e "${GREEN}============================================================================${NC}"
-echo -e "${GREEN}✓ Tous les tests sont passés!${NC}"
-echo -e "${GREEN}============================================================================${NC}"
+# -- Next steps --
 echo ""
-echo -e "${BLUE}Prochaines étapes:${NC}"
+echo -e "${BLUE}========================================${NC}"
+echo -e "${BLUE}  All checks passed. Next steps:${NC}"
+echo -e "${BLUE}========================================${NC}"
 echo ""
-echo -e "  ${YELLOW}1. Tester en mode membership-sync (polling):${NC}"
-echo -e "     envsubst < test-config.yaml | waldur-site-agent run --mode membership-sync --config /dev/stdin"
-echo -e "     OU pour chaque exécution:"
-echo -e "     envsubst < test-config.yaml > test-config-final.yaml"
-echo -e "     waldur-site-agent run --mode membership-sync --config test-config-final.yaml"
-echo ""
-echo -e "  ${YELLOW}2. UPCOMING script vérification des logs pour voir la synchronisation:${NC}"
-echo -e "     - Connexion à Waldur"
-echo -e "     - Découverte du backend OpenStack"
-echo -e "     - Synchronisation des utilisateurs"
-echo ""
-echo -e "  ${YELLOW}3. Tester en mode event-process (temps réel avec STOMP):${NC}"
-echo -e "     a) Exposer RabbitMQ (dans un autre terminal) en portforward ou setup ingress et renseigner stomp values dans config.yaml:${NC}"
-echo -e "        kubectl port-forward -n waldur-namespace svc/waldur-release-rabbitmq 61613:61613"
-echo -e "     b) Générer le fichier config avec variables substituées: (le script le fait)${NC}"
-echo -e "        envsubst < test-config.yaml > test-config-final.yaml"
-echo -e "     c) Vérifier que stomp_enabled: true est dans test-config-final.yaml${NC}"
-echo -e "     d) Lancer l'agent:${NC}"
-echo -e "        waldur_site_agent --mode event_process --config-file test-config-final.yaml"
-echo ""
-echo -e "  ${YELLOW}4. Dans Waldur UI:${NC}"
-echo -e "     - Ajouter un utilisateur à un projet"
-echo -e "     - Vérifier qu'il apparaît en temps réel dans OpenStack Keystone"
-echo ""
-echo -e "${GREEN}Bon test! 🚀${NC}"
+echo -e "  ${YELLOW}Launch the agent in event-process mode (real-time via STOMP):${NC}"
+echo -e "    ./test-plugin.sh -r"
+echo -e "    ${BLUE}or manually:${NC}"
+echo -e "    $AGENT_VENV/bin/waldur_site_agent --mode event_process -c $PLUGIN_DIR/test-config-final.yaml"

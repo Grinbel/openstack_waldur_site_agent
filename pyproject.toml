@@ -1,24 +1,24 @@
 [project]
 name = "waldur-site-agent-openstack"
-version = "0.1.0"
-description = "OpenStack Keystone plugin for Waldur Site Agent - Real-time user synchronization"
+version = "0.2.0"
+description = "OpenStack plugin for Waldur Site Agent - Real-time user and project synchronization"
 readme = "README.md"
 authors = [
     { name = "Ahcene", email = "abelhadi.work@gmail.com" }
 ]
-requires-python = ">=3.9, <4"
+requires-python = ">=3.10"
 license = { text = "MIT" }
 
 dependencies = [
     "waldur-site-agent>=0.7.8",
-    "python-keystoneclient>=5.0.0",
+    "openstacksdk>=1.0.0",
+    "structlog>=23.0.0",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=7.0.0",
     "pytest-cov>=4.0.0",
-    "black>=23.0.0",
     "ruff>=0.1.0",
 ]
 
@@ -33,13 +33,9 @@ openstack = "waldur_site_agent_openstack.backends:OpenStackBackend"
 [project.entry-points."waldur_site_agent.username_management_backends"]
 openstack_keystone = "waldur_site_agent_openstack.backends:OpenStackUsernameManagementBackend"
 
-[tool.black]
-line-length = 88
-target-version = ['py39']
-
 [tool.ruff]
 line-length = 88
-target-version = "py39"
+target-version = "py310"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -1,7 +1,5 @@
 # Environment variables
-.env
-.env.local
-test.env
+*.md
 *.env
 
 # Python
@@ -35,6 +33,7 @@ MANIFEST
 # Virtual environments
 .venv
 venv
+uv.lock
 
 # IDE
 .vscode/

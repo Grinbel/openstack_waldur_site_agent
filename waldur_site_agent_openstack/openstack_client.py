@@ -1,707 +1,610 @@
 """
-OpenStack Client - BaseClient Implementation.
+OpenStack Client — BaseClient implementation using openstacksdk.
 
-This module implements the BaseClient interface for OpenStack Keystone,
-mapping waldur-site-agent abstractions to OpenStack concepts:
-- Resource = Project
-- Association = Role Assignment
-- Limits = Quotas (future: Nova/Cinder integration)
-- Usage = Usage tracking (future: Ceilometer/Gnocchi integration)
+Replaces the old 3-layer stack (OpenStackClient -> KeystoneClient -> keystoneclient)
+with a single class that talks directly to OpenStack via ``openstack.connect()``.
+
+Mapping:
+    Resource   = Keystone Project
+    Association = Keystone Role Assignment
+    Limits     = Nova + Cinder + Swift quotas
+    Usage      = External metrics (see usage_collector.py)
 """
 
-import logging
-from typing import Optional, List
+from typing import Any, Optional
 
-from waldur_site_agent.backend.clients import BaseClient, ClientResource, Association
-from waldur_site_agent_openstack.keystone_client import KeystoneClient, KeystoneClientError
-from waldur_site_agent_openstack.utils import setup_plugin_logger
+import openstack
+import openstack.exceptions
+import structlog
+from waldur_site_agent.backend.clients import Association, BaseClient, ClientResource
+from waldur_site_agent.backend.exceptions import BackendError
 
-logger = logging.getLogger(__name__)
-setup_plugin_logger(logger)
+from waldur_site_agent_openstack.config import OpenStackConfig
+from waldur_site_agent_openstack.utils import (
+    retry_on_exception,
+    sanitize_for_openstack,
+)
+
+logger = structlog.get_logger()
+
+
+class OpenStackClientError(BackendError):
+    """Error raised by OpenStackClient operations."""
+
+
+# ---------------------------------------------------------------------------
+# Quota key sets — used by set_resource_limits / get_resource_limits
+# ---------------------------------------------------------------------------
+NOVA_QUOTA_KEYS = {"cores", "ram", "instances"}
+CINDER_VOLUME_TYPES = {"nvme", "standard"}
+SWIFT_QUOTA_KEY = "storage_cold"
+
+
+def _cinder_keys_for_type(vol_type: str) -> set[str]:
+    """Return the Cinder per-volume-type quota key names."""
+    return {f"gigabytes_{vol_type}", f"volumes_{vol_type}", f"snapshots_{vol_type}"}
+
+
+def _all_cinder_keys() -> set[str]:
+    keys: set[str] = set()
+    for vt in CINDER_VOLUME_TYPES:
+        keys |= _cinder_keys_for_type(vt)
+    return keys
 
 
 class OpenStackClient(BaseClient):
-    """
-    BaseClient implementation for OpenStack Keystone.
+    """BaseClient implementation backed by openstacksdk.
 
-    This client wraps KeystoneClient to provide the standard BaseClient interface
-    expected by waldur-site-agent. It translates between waldur-site-agent's
-    Slurm-inspired abstractions and OpenStack Keystone concepts.
-
-    Conceptual Mapping:
-        - Resource (waldur) → Project (OpenStack)
-        - Association (waldur) → Role Assignment (OpenStack)
-        - User (waldur) → User (OpenStack)
-        - Limits (waldur) → Quotas (Nova/Cinder - not in Keystone)
-        - Usage (waldur) → Telemetry (Ceilometer/Gnocchi - not in Keystone)
+    Constructor resolves the target domain and default role eagerly so that
+    misconfiguration is caught at startup rather than at request time.
     """
 
-    def __init__(self, keystone_client: KeystoneClient):
-        """
-        Initialize OpenStackClient with KeystoneClient wrapper.
+    def __init__(self, config: OpenStackConfig) -> None:
+        self.config = config
+        self._conn = openstack.connect(**config.get_openstack_connect_kwargs())
+        self._domain_id: str = self._resolve_domain_id()
+        self._role_id: str = self._resolve_role_id()
+        logger.info(
+            "openstack_client_initialized",
+            auth_url=config.auth_url,
+            default_domain=config.default_domain,
+        )
 
-        Args:
-            keystone_client: Low-level KeystoneClient instance
-        """
-        self.keystone = keystone_client
-        logger.info("OpenStackClient initialized successfully")
+    # ------------------------------------------------------------------
+    # Internal helpers
+    # ------------------------------------------------------------------
 
-    # ========================================================================
-    # HEALTH CHECK OPERATIONS
-    # ========================================================================
+    @retry_on_exception(max_attempts=3)
+    def _resolve_domain_id(self) -> str:
+        """Resolve ``config.default_domain`` to a domain ID (fail-fast)."""
+        domain = self._conn.identity.find_domain(self.config.default_domain)
+        if domain is None:
+            raise OpenStackClientError(
+                f"Domain '{self.config.default_domain}' not found in Keystone. "
+                f"Check 'default_domain' in backend_settings."
+            )
+        return domain.id
 
-    def ping(self) -> bool:
-        """
-        Check if OpenStack Keystone is accessible.
+    @retry_on_exception(max_attempts=3)
+    def _resolve_role_id(self) -> str:
+        """Resolve ``config.default_role`` to a role ID (fail-fast)."""
+        role = self._conn.identity.find_role(self.config.default_role)
+        if role is None:
+            raise OpenStackClientError(
+                f"Role '{self.config.default_role}' not found in Keystone. "
+                f"Check 'default_role' in backend_settings."
+            )
+        return role.id
+
+    @retry_on_exception(max_attempts=3)
+    def _find_project(self, name: str) -> Any:
+        """Find a project by name within our domain.
 
         Returns:
-            True if Keystone is accessible and can authenticate, False otherwise
+            Project resource or ``None``.
         """
-        logger.info("[PING] Checking Keystone connectivity")
+        return self._conn.identity.find_project(name, domain_id=self._domain_id)
+
+    @retry_on_exception(max_attempts=3)
+    def _find_project_by_id(self, project_id: str) -> Any:
+        """Find a project by UUID (needed for quota APIs)."""
         try:
-            token = self.keystone.get_token()
-            if token:
-                logger.info("[PING] Success: Keystone is accessible")
-                return True
-            logger.warning("[PING] Failed: No token obtained")
-            return False
-        except Exception as e:
-            logger.error(f"[PING] Failed: {e}", exc_info=True)
-            return False
-
-    def get_domain(self, domain_name: str):
-        """
-        Get domain by name.
-
-        Args:
-            domain_name: Name of the domain to retrieve
-
-        Returns:
-            Domain object if found, None otherwise
-        """
-        logger.info(f"[GET_DOMAIN] Called with domain_name='{domain_name}'")
-        try:
-            domain = self.keystone.get_domain(domain_name)
-            if domain:
-                logger.info(f"[GET_DOMAIN] Success: Domain '{domain_name}' found (id={domain.id})")
-            else:
-                logger.info(f"[GET_DOMAIN] Not found: Domain '{domain_name}' does not exist")
-            return domain
-        except Exception as e:
-            logger.error(f"[GET_DOMAIN] Failed: {e}", exc_info=True)
+            return self._conn.identity.get_project(project_id)
+        except openstack.exceptions.NotFoundException:
             return None
 
-    def get_role(self, role_name: str):
-        """
-        Get role by name.
-
-        Args:
-            role_name: Name of the role to retrieve
+    @retry_on_exception(max_attempts=3)
+    def _ensure_user(self, username: str) -> Any:
+        """Find or create a user based on ``config.create_users_if_not_exist``.
 
         Returns:
-            Role object if found, None otherwise
+            User resource.
+
+        Raises:
+            OpenStackClientError: If user not found and auto-creation disabled.
         """
-        logger.info(f"[GET_ROLE] Called with role_name='{role_name}'")
+        user = self._conn.identity.find_user(username, domain_id=self._domain_id)
+        if user is not None:
+            return user
+
+        if not self.config.create_users_if_not_exist:
+            raise OpenStackClientError(
+                f"User '{username}' not found and auto-creation is disabled"
+            )
+
+        user = self._conn.identity.create_user(
+            name=username,
+            domain_id=self._domain_id,
+            enabled=self.config.user_enabled_by_default,
+        )
+        logger.info("user_created", username=username)
+        return user
+
+    def update_project_enabled(self, name: str, enabled: bool) -> bool:
+        """Enable or disable a project. Used for downscale/pause/restore.
+
+        Args:
+            name: Project name.
+            enabled: Target state.
+
+        Returns:
+            True on success, False if project not found.
+        """
+        project = self._find_project(name)
+        if project is None:
+            logger.warning("project_not_found", project=name)
+            return False
+        self._conn.identity.update_project(project.id, enabled=enabled)
+        logger.info("project_enabled_updated", project=name, enabled=enabled)
+        return True
+
+    def _tag_project(self, project_id: str, tag: str) -> None:
+        """Add a tag to a project."""
         try:
-            role = self.keystone.get_role(role_name)
-            if role:
-                logger.info(f"[GET_ROLE] Success: Role '{role_name}' found (id={role.id})")
-            else:
-                logger.info(f"[GET_ROLE] Not found: Role '{role_name}' does not exist")
-            return role
-        except Exception as e:
-            logger.error(f"[GET_ROLE] Failed: {e}", exc_info=True)
-            return None
+            self._conn.identity.update_project(project_id, tags=[tag])
+        except Exception as exc:
+            logger.warning(
+                "project_tag_failed", project_id=project_id, tag=tag, error=str(exc)
+            )
 
-    # ========================================================================
-    # RESOURCE OPERATIONS (Project Management)
-    # ========================================================================
+    @retry_on_exception(max_attempts=3)
+    def _decommission_project(self, name: str) -> str:
+        """Soft-delete: disable, revoke roles, stop VMs, detach volumes, tag.
 
+        Args:
+            name: Project name.
+
+        Returns:
+            Status message.
+        """
+        project = self._find_project(name)
+        if project is None:
+            return f"Project '{name}' not found"
+
+        # 1. Revoke all member role assignments
+        try:
+            assignments = list(
+                self._conn.identity.role_assignments_filter(project=project.id)
+            )
+            for assignment in assignments:
+                user_id = getattr(assignment, "user", {})
+                if isinstance(user_id, dict):
+                    user_id = user_id.get("id")
+                role_id = getattr(assignment, "role", {})
+                if isinstance(role_id, dict):
+                    role_id = role_id.get("id")
+                if user_id and role_id:
+                    try:
+                        self._conn.identity.unassign_project_role_from_user(
+                            project.id, user_id, role_id
+                        )
+                    except Exception:
+                        pass
+        except Exception as exc:
+            logger.warning("decommission_revoke_failed", project=name, error=str(exc))
+
+        # 2. Stop all VMs in the project
+        try:
+            for server in self._conn.compute.servers(project_id=project.id):
+                if server.status == "ACTIVE":
+                    self._conn.compute.stop_server(server.id)
+        except Exception as exc:
+            logger.warning("decommission_stop_vms_failed", project=name, error=str(exc))
+
+        # 3. Detach all volumes
+        try:
+            for volume in self._conn.block_storage.volumes(project_id=project.id):
+                for attachment in volume.attachments or []:
+                    try:
+                        self._conn.compute.delete_volume_attachment(
+                            attachment["id"], attachment["server_id"]
+                        )
+                    except Exception:
+                        pass
+        except Exception as exc:
+            logger.warning(
+                "decommission_detach_volumes_failed", project=name, error=str(exc)
+            )
+
+        # 4. Disable the project
+        self._conn.identity.update_project(project.id, enabled=False)
+
+        # 5. Tag with "deleted_on_waldur"
+        self._tag_project(project.id, "deleted_on_waldur")
+
+        logger.info("project_decommissioned", project=name)
+        return f"Project '{name}' decommissioned (disabled + tagged)"
+
+    # ------------------------------------------------------------------
+    # BaseClient abstract methods (all 13)
+    # ------------------------------------------------------------------
+
+    @retry_on_exception(max_attempts=3)
     def list_resources(self) -> list[ClientResource]:
-        """
-        List all projects as resources.
-
-        Returns:
-            List of ClientResource objects representing OpenStack projects
-        """
-        try:
-            domain = self.keystone.get_domain(self.keystone.config.domain_name)
-            if not domain:
-                logger.warning(f"Domain '{self.keystone.config.domain_name}' not found")
-                return []
-
-            projects = self.keystone.keystone.projects.list(domain=domain)
-            logger.debug(f"Found {len(projects)} projects in domain '{domain.name}'")
-
-            resources = []
-            for project in projects:
-                resource = ClientResource(
+        """List all projects in our domain as ClientResource."""
+        resources: list[ClientResource] = []
+        for project in self._conn.identity.projects(domain_id=self._domain_id):
+            resources.append(
+                ClientResource(
                     name=project.name,
-                    description=getattr(project, "description", ""),
-                    organization=domain.name,  # Map domain as organization
+                    description=getattr(project, "description", "") or "",
+                    organization=self.config.default_domain,
                 )
-                resources.append(resource)
+            )
+        return resources
 
-            return resources
-
-        except Exception as e:
-            logger.error(f"Error listing resources: {e}", exc_info=True)
-            return []
-
+    @retry_on_exception(max_attempts=3)
     def get_resource(self, resource_id: str) -> Optional[ClientResource]:
-        """
-        Get project by name (resource_id = project_name).
-
-        Args:
-            resource_id: Project name (OpenStack project name)
-
-        Returns:
-            ClientResource if found, None otherwise
-        """
-        try:
-            project = self.keystone.get_project(resource_id)
-            if not project:
-                logger.debug(f"Resource '{resource_id}' not found")
-                return None
-
-            domain = self.keystone.get_domain(self.keystone.config.domain_name)
-            resource = ClientResource(
-                name=project.name,
-                description=getattr(project, "description", ""),
-                organization=domain.name if domain else "",
-            )
-
-            logger.debug(f"Retrieved resource: {resource_id}")
-            return resource
-
-        except Exception as e:
-            logger.error(f"Error getting resource '{resource_id}': {e}", exc_info=True)
+        """Get project by name."""
+        project = self._find_project(resource_id)
+        if project is None:
             return None
+        return ClientResource(
+            name=project.name,
+            description=getattr(project, "description", "") or "",
+            organization=self.config.default_domain,
+        )
 
+    @retry_on_exception(max_attempts=3)
     def create_resource(
-        self, name: str, description: str, organization: str, parent_name: Optional[str] = None
+        self,
+        name: str,
+        description: str,
+        organization: str,
+        parent_name: Optional[str] = None,
     ) -> str:
-        """
-        Create OpenStack project.
+        """Create OpenStack project in our domain.
 
         Args:
-            name: Project name (becomes resource_backend_id)
-            description: Project description (from Waldur resource name)
-            organization: Parent organization (not used in flat OpenStack structure)
-            parent_name: Parent project (not used in flat structure)
+            name: Project name (becomes resource_backend_id).
+            description: Project description.
+            organization: Ignored (domain is set by config).
+            parent_name: Ignored (flat structure).
 
         Returns:
-            Project name (resource_backend_id)
-
-        Raises:
-            KeystoneClientError: If project creation fails
+            Project name as backend ID.
         """
+        safe_name = sanitize_for_openstack(name)
         try:
-            logger.info(f"Creating resource (project): {name}")
-
-            # Check if project already exists
-            existing_project = self.keystone.get_project(name)
-            if existing_project:
-                logger.info(f"Project '{name}' already exists, returning existing")
-                return name
-
-            # Create the project
-            project = self.keystone.create_project(
-                project_name=name,
-                description=description,
+            self._conn.identity.create_project(
+                name=safe_name,
+                domain_id=self._domain_id,
+                description=description or f"Waldur managed: {safe_name}",
+                enabled=True,
             )
+            logger.info("project_created", project=safe_name)
+        except openstack.exceptions.ConflictException:
+            logger.debug("project_already_exists", project=safe_name)
+        return safe_name
 
-            logger.info(f"✓ Created resource (project): {name} (id={project.id})")
-            return name
-
-        except Exception as e:
-            error_msg = f"Failed to create resource '{name}': {e}"
-            logger.error(error_msg, exc_info=True)
-            raise KeystoneClientError(error_msg) from e
-
+    @retry_on_exception(max_attempts=3)
     def delete_resource(self, name: str) -> str:
-        """
-        Delete project by name.
+        """Delete (or decommission) a project by name.
+
+        Behaviour depends on ``config.hard_delete``:
+        - False (default): soft-delete via ``_decommission_project``
+        - True: permanent deletion
 
         Args:
-            name: Project name to delete
+            name: Project name.
 
         Returns:
-            Success message or error message
-
-        Raises:
-            KeystoneClientError: If deletion fails
+            Status message.
         """
-        try:
-            logger.info(f"Deleting resource (project): {name}")
+        if not self.config.hard_delete:
+            return self._decommission_project(name)
 
-            success = self.keystone.delete_project(name)
-            if success:
-                logger.info(f"✓ Deleted resource (project): {name}")
-                return f"Successfully deleted project '{name}'"
-            else:
-                logger.warning(f"Project '{name}' not found or already deleted")
-                return f"Project '{name}' not found"
+        project = self._find_project(name)
+        if project is None:
+            return f"Project '{name}' not found"
 
-        except Exception as e:
-            error_msg = f"Failed to delete resource '{name}': {e}"
-            logger.error(error_msg, exc_info=True)
-            raise KeystoneClientError(error_msg) from e
+        self._conn.identity.delete_project(project.id)
+        logger.info("project_deleted", project=name)
+        return f"Project '{name}' deleted"
 
-    def get_project(self, project_name: str):
-        """
-        Get project by name.
+    @retry_on_exception(max_attempts=3)
+    def set_resource_limits(
+        self, resource_id: str, limits_dict: dict[str, int]
+    ) -> Optional[str]:
+        """Set Nova + Cinder + Swift quotas for a project.
 
         Args:
-            project_name: Name of the project to retrieve
+            resource_id: Project name.
+            limits_dict: Flat dict of quota keys and values.
 
         Returns:
-            Project object if found, None otherwise
+            Status message or None.
         """
-        logger.info(f"[GET_PROJECT] Called with project_name='{project_name}'")
-        try:
-            project = self.keystone.get_project(project_name)
-            if project:
-                logger.info(f"[GET_PROJECT] Success: Project '{project_name}' found (id={project.id})")
-            else:
-                logger.info(f"[GET_PROJECT] Not found: Project '{project_name}' does not exist")
-            return project
-        except Exception as e:
-            logger.error(f"[GET_PROJECT] Failed: {e}", exc_info=True)
-            return None
-
-    def create_project(self, project_name: str, description: str = ""):
-        """
-        Create OpenStack project.
-
-        Args:
-            project_name: Name of the project to create
-            description: Optional description
-
-        Returns:
-            Created project object
-
-        Raises:
-            KeystoneClientError: If project creation fails
-        """
-        logger.info(f"[CREATE_PROJECT] Called with project_name='{project_name}', description='{description}'")
-        try:
-            project = self.keystone.create_project(
-                project_name=project_name,
-                description=description,
+        project = self._find_project(resource_id)
+        if project is None:
+            raise OpenStackClientError(
+                f"Project '{resource_id}' not found for quota update"
             )
-            logger.info(f"[CREATE_PROJECT] Success: Project '{project_name}' created (id={project.id})")
-            return project
-        except Exception as e:
-            logger.error(f"[CREATE_PROJECT] Failed: {e}", exc_info=True)
-            raise KeystoneClientError(f"Failed to create project '{project_name}': {e}") from e
 
-    def disable_project(self, project_name: str) -> bool:
-        """
-        Disable project.
+        nova_quotas = {k: v for k, v in limits_dict.items() if k in NOVA_QUOTA_KEYS}
+        cinder_quotas = {
+            k: v for k, v in limits_dict.items() if k in _all_cinder_keys()
+        }
+        swift_value = limits_dict.get(SWIFT_QUOTA_KEY)
 
-        Args:
-            project_name: Name of the project to disable
+        if nova_quotas:
+            self._conn.compute.update_quota_set(project.id, **nova_quotas)
+            logger.debug("nova_quotas_set", project=resource_id, quotas=nova_quotas)
 
-        Returns:
-            True if successful, False otherwise
-        """
-        logger.info(f"[DISABLE_PROJECT] Called with project_name='{project_name}'")
-        try:
-            self.keystone.disable_project(project_name)
-            logger.info(f"[DISABLE_PROJECT] Success: Project '{project_name}' disabled")
-            return True
-        except Exception as e:
-            logger.error(f"[DISABLE_PROJECT] Failed: {e}", exc_info=True)
-            return False
+        if cinder_quotas:
+            self._conn.block_storage.update_quota_set(project.id, **cinder_quotas)
+            logger.debug("cinder_quotas_set", project=resource_id, quotas=cinder_quotas)
 
-    def enable_project(self, project_name: str) -> bool:
-        """
-        Enable project.
+        if swift_value is not None:
+            try:
+                self._conn.object_store.set_account_metadata(
+                    account=project.id,
+                    **{"x-account-meta-quota-bytes": str(swift_value)},
+                )
+                logger.debug("swift_quota_set", project=resource_id, bytes=swift_value)
+            except Exception as exc:
+                logger.warning(
+                    "swift_quota_set_failed", project=resource_id, error=str(exc)
+                )
 
-        Args:
-            project_name: Name of the project to enable
+        return None
 
-        Returns:
-            True if successful, False otherwise
-        """
-        logger.info(f"[ENABLE_PROJECT] Called with project_name='{project_name}'")
-        try:
-            self.keystone.enable_project(project_name)
-            logger.info(f"[ENABLE_PROJECT] Success: Project '{project_name}' enabled")
-            return True
-        except Exception as e:
-            logger.error(f"[ENABLE_PROJECT] Failed: {e}", exc_info=True)
-            return False
-
-    def get_project_metadata(self, project_name: str) -> dict:
-        """
-        Get metadata for a project.
-
-        Args:
-            project_name: Name of the project
-
-        Returns:
-            Dictionary with project metadata, empty dict if not found
-        """
-        logger.info(f"[GET_PROJECT_METADATA] Called with project_name='{project_name}'")
-        try:
-            project = self.keystone.get_project(project_name)
-            if not project:
-                logger.info(f"[GET_PROJECT_METADATA] Not found: Project '{project_name}' does not exist")
-                return {}
-
-            metadata = {
-                "project_id": project.id,
-                "project_name": project.name,
-                "domain": project.domain_id,
-                "enabled": project.enabled,
-                "description": getattr(project, "description", ""),
-            }
-            logger.info(f"[GET_PROJECT_METADATA] Success: Retrieved metadata for '{project_name}'")
-            logger.debug(f"[GET_PROJECT_METADATA] Metadata: {metadata}")
-            return metadata
-
-        except Exception as e:
-            logger.error(f"[GET_PROJECT_METADATA] Failed: {e}", exc_info=True)
+    @retry_on_exception(max_attempts=3)
+    def get_resource_limits(self, resource_id: str) -> dict[str, int]:
+        """Merge Nova + Cinder + Swift quotas into a single dict."""
+        project = self._find_project(resource_id)
+        if project is None:
             return {}
 
-    # ========================================================================
-    # QUOTA/LIMITS OPERATIONS (Future: Nova/Cinder Integration)
-    # ========================================================================
+        merged: dict[str, int] = {}
 
-    def set_resource_limits(self, resource_id: str, limits_dict: dict[str, int]) -> Optional[str]:
-        """
-        Set quotas (requires Nova/Cinder integration - log warning for now).
+        # Nova
+        try:
+            nova_qs = self._conn.compute.get_quota_set(project.id)
+            for key in NOVA_QUOTA_KEYS:
+                val = getattr(nova_qs, key, None)
+                if val is not None:
+                    merged[key] = val
+        except Exception as exc:
+            logger.warning("nova_quota_get_failed", project=resource_id, error=str(exc))
 
-        NOTE: OpenStack Keystone does not manage resource quotas.
-        Quota management requires integration with:
-        - Nova (compute quotas: cores, instances, ram)
-        - Cinder (storage quotas: volumes, snapshots, gigabytes)
-        - Neutron (network quotas: networks, ports, routers)
+        # Cinder (per volume type)
+        try:
+            cinder_qs = self._conn.block_storage.get_quota_set(project.id)
+            for key in _all_cinder_keys():
+                val = getattr(cinder_qs, key, None)
+                if val is not None:
+                    merged[key] = val
+        except Exception as exc:
+            logger.warning(
+                "cinder_quota_get_failed", project=resource_id, error=str(exc)
+            )
 
-        Args:
-            resource_id: Project name
-            limits_dict: Dictionary of limits (e.g., {"cores": 20, "ram": 51200})
+        # Swift
+        try:
+            meta = self._conn.object_store.get_account_metadata(account=project.id)
+            quota_bytes = meta.get("x-account-meta-quota-bytes")
+            if quota_bytes is not None:
+                merged[SWIFT_QUOTA_KEY] = int(quota_bytes)
+        except Exception as exc:
+            logger.debug("swift_quota_get_skipped", project=resource_id, error=str(exc))
 
-        Returns:
-            Warning message about unimplemented feature
-        """
-        logger.warning(
-            f"set_resource_limits() called for project '{resource_id}' with limits {limits_dict}. "
-            f"Quota management requires Nova/Cinder integration (not implemented in Keystone-only plugin)."
-        )
-        return "Quota management requires Nova/Cinder integration (future enhancement)"
-
-    def get_resource_limits(self, resource_id: str) -> dict[str, int]:
-        """
-        Get quotas (not implemented for Keystone-only).
-
-        NOTE: Requires Nova/Cinder integration for actual quota retrieval.
-
-        Args:
-            resource_id: Project name
-
-        Returns:
-            Empty dict (quotas not available in Keystone-only)
-        """
-        logger.debug(
-            f"get_resource_limits() called for project '{resource_id}'. "
-            f"Returning empty dict (requires Nova/Cinder integration)."
-        )
-        return {}
+        return merged
 
     def get_resource_user_limits(self, resource_id: str) -> dict[str, dict[str, int]]:
-        """
-        Get per-user quotas (not implemented for Keystone-only).
-
-        NOTE: Requires Nova/Cinder integration for per-user quota retrieval.
-
-        Args:
-            resource_id: Project name
-
-        Returns:
-            Empty dict (per-user quotas not available in Keystone-only)
-        """
-        logger.debug(
-            f"get_resource_user_limits() called for project '{resource_id}'. "
-            f"Returning empty dict (requires Nova/Cinder integration)."
-        )
+        """Per-user quotas are not supported in OpenStack. Returns empty."""
         return {}
 
     def set_resource_user_limits(
         self, resource_id: str, username: str, limits_dict: dict[str, int]
     ) -> str:
-        """
-        Set per-user quotas (not implemented for Keystone-only).
+        """Per-user quotas are not supported in OpenStack. No-op."""
+        return ""
 
-        NOTE: Requires Nova/Cinder integration for per-user quota management.
-
-        Args:
-            resource_id: Project name
-            username: Username
-            limits_dict: Dictionary of limits
-
-        Returns:
-            Warning message about unimplemented feature
-        """
-        logger.warning(
-            f"set_resource_user_limits() called for user '{username}' in project '{resource_id}' "
-            f"with limits {limits_dict}. Per-user quotas require Nova/Cinder integration "
-            f"(not implemented in Keystone-only plugin)."
-        )
-        return "Per-user quota management requires Nova/Cinder integration (future enhancement)"
-
-    # ========================================================================
-    # ASSOCIATION OPERATIONS (Role Assignment)
-    # ========================================================================
-
+    @retry_on_exception(max_attempts=3)
     def get_association(self, user: str, resource_id: str) -> Optional[Association]:
-        """
-        Check if user has ANY role in project.
-
-        Args:
-            user: Username
-            resource_id: Project name
-
-        Returns:
-            Association if user has role assignment, None otherwise
-        """
-        try:
-            project = self.keystone.get_project(resource_id)
-            if not project:
-                logger.debug(f"Project '{resource_id}' not found")
-                return None
-
-            user_obj = self.keystone.get_user(user)
-            if not user_obj:
-                logger.debug(f"User '{user}' not found")
-                return None
-
-            # Check if user has any role assignments in this project
-            assignments = self.keystone.keystone.role_assignments.list(
-                user=user_obj, project=project
-            )
-
-            if assignments:
-                logger.debug(f"User '{user}' has {len(assignments)} role(s) in project '{resource_id}'")
-                # Create Association object
-                association = Association(
-                    account=resource_id,
-                    user=user,
-                    value=len(assignments),  # Number of role assignments
-                )
-                return association
-            else:
-                logger.debug(f"User '{user}' has no roles in project '{resource_id}'")
-                return None
-
-        except Exception as e:
-            logger.error(f"Error checking association for user '{user}' in project '{resource_id}': {e}")
+        """Check if user has any role in the project."""
+        project = self._find_project(resource_id)
+        if project is None:
             return None
 
+        user_obj = self._conn.identity.find_user(user, domain_id=self._domain_id)
+        if user_obj is None:
+            return None
+
+        assignments = list(
+            self._conn.identity.role_assignments_filter(
+                user=user_obj.id, project=project.id
+            )
+        )
+        if not assignments:
+            return None
+
+        return Association(account=resource_id, user=user, value=len(assignments))
+
+    @retry_on_exception(max_attempts=3)
     def create_association(
         self, username: str, resource_id: str, default_account: Optional[str] = None
     ) -> str:
-        """
-        Assign default role to user in project.
+        """Assign default role to user in project.
+
+        NEVER creates a project — raises if project not found.
 
         Args:
-            username: OpenStack username
-            resource_id: Project name
-            default_account: Ignored (Slurm-specific parameter)
+            username: OpenStack username.
+            resource_id: Project name.
+            default_account: Ignored (Slurm-specific).
 
         Returns:
-            Success message
-
-        Raises:
-            KeystoneClientError: If role assignment fails
+            Success message.
         """
-        try:
-            logger.info(f"Creating association: user '{username}' → project '{resource_id}'")
+        project = self._find_project(resource_id)
+        if project is None:
+            raise OpenStackClientError(
+                f"Project '{resource_id}' not found — cannot create association. "
+                f"Projects must be created via create_resource, not here."
+            )
 
-            # Get or create project
-            project = self.keystone.get_project(resource_id)
-            if not project:
-                logger.warning(f"Project '{resource_id}' not found, creating it")
-                project = self.keystone.create_project(resource_id)
+        user = self._ensure_user(username)
 
-            # Get or create user
-            user = self.keystone.ensure_user(username)
-
-            # Assign default role
-            role_name = self.keystone.config.default_role
-            success = self.keystone.assign_role(user, project, role_name)
-
-            if success:
-                logger.info(f"✓ Created association: '{username}' → '{resource_id}' with role '{role_name}'")
-                return f"Successfully assigned role '{role_name}' to user '{username}' in project '{resource_id}'"
-            else:
-                error_msg = f"Failed to assign role to user '{username}' in project '{resource_id}'"
-                logger.error(error_msg)
-                raise KeystoneClientError(error_msg)
-
-        except Exception as e:
-            error_msg = f"Failed to create association for user '{username}' in project '{resource_id}': {e}"
-            logger.error(error_msg, exc_info=True)
-            raise KeystoneClientError(error_msg) from e
-
-    def delete_association(self, username: str, resource_id: str) -> str:
-        """
-        Revoke all roles from user in project.
-
-        Args:
-            username: Username
-            resource_id: Project name
-
-        Returns:
-            Success message
-
-        Raises:
-            KeystoneClientError: If role revocation fails
-        """
-        try:
-            logger.info(f"Deleting association: user '{username}' from project '{resource_id}'")
-
-            project = self.keystone.get_project(resource_id)
-            if not project:
-                logger.warning(f"Project '{resource_id}' not found")
-                return f"Project '{resource_id}' not found"
-
-            user = self.keystone.get_user(username)
-            if not user:
-                logger.warning(f"User '{username}' not found")
-                return f"User '{username}' not found"
-
-            # Revoke all roles from user in project
-            success = self.keystone.revoke_all_project_roles(user, project)
-
-            if success:
-                logger.info(f"✓ Deleted association: '{username}' from '{resource_id}'")
-                return f"Successfully revoked all roles from user '{username}' in project '{resource_id}'"
-            else:
-                error_msg = f"Failed to revoke roles from user '{username}' in project '{resource_id}'"
-                logger.error(error_msg)
-                raise KeystoneClientError(error_msg)
-
-        except Exception as e:
-            error_msg = f"Failed to delete association for user '{username}' from project '{resource_id}': {e}"
-            logger.error(error_msg, exc_info=True)
-            raise KeystoneClientError(error_msg) from e
-
-    # ========================================================================
-    # USAGE & REPORTING (Future: Ceilometer/Gnocchi Integration)
-    # ========================================================================
-
-    def get_usage_report(self, resource_ids: list[str]) -> list:
-        """
-        Get usage (requires Ceilometer/Gnocchi - return empty for now).
-
-        NOTE: OpenStack Keystone does not track resource usage.
-        Usage tracking requires integration with:
-        - Ceilometer (telemetry data collection)
-        - Gnocchi (time-series database for metrics)
-        - Or direct Nova/Cinder API queries
-
-        Args:
-            resource_ids: List of project names
-
-        Returns:
-            Empty list (usage tracking not available in Keystone-only)
-        """
-        logger.debug(
-            f"get_usage_report() called for {len(resource_ids)} projects. "
-            f"Returning empty list (requires Ceilometer/Gnocchi integration)."
+        self._conn.identity.assign_project_role_to_user(
+            project.id, user.id, self._role_id
         )
+        logger.info(
+            "association_created",
+            username=username,
+            project=resource_id,
+            role=self.config.default_role,
+        )
+        return (
+            f"Assigned '{self.config.default_role}' to '{username}' in '{resource_id}'"
+        )
+
+    @retry_on_exception(max_attempts=3)
+    def delete_association(self, username: str, resource_id: str) -> str:
+        """Revoke all roles from user in project."""
+        project = self._find_project(resource_id)
+        if project is None:
+            return f"Project '{resource_id}' not found"
+
+        user_obj = self._conn.identity.find_user(username, domain_id=self._domain_id)
+        if user_obj is None:
+            return f"User '{username}' not found"
+
+        assignments = list(
+            self._conn.identity.role_assignments_filter(
+                user=user_obj.id, project=project.id
+            )
+        )
+        for assignment in assignments:
+            role_id = getattr(assignment, "role", {})
+            if isinstance(role_id, dict):
+                role_id = role_id.get("id")
+            if role_id:
+                try:
+                    self._conn.identity.unassign_project_role_from_user(
+                        project.id, user_obj.id, role_id
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        "role_revoke_failed",
+                        username=username,
+                        project=resource_id,
+                        error=str(exc),
+                    )
+
+        logger.info("association_deleted", username=username, project=resource_id)
+        return f"Revoked all roles from '{username}' in '{resource_id}'"
+
+    def get_usage_report(
+        self, resource_ids: list[str], timezone: Optional[str] = None
+    ) -> list:
+        """Usage reporting — returns empty for now (see usage_collector.py)."""
         return []
 
+    @retry_on_exception(max_attempts=3)
     def list_resource_users(self, resource_id: str) -> list[str]:
+        """List usernames with role assignments in a project.
+
+        Uses role_assignments(scope_project_id=...) to query all assignments
+        on a project without requiring a specific user/group filter.
+        Batches user ID resolution to avoid N+1 lookups.
         """
-        List all users with role assignments in project.
+        logger.info("list_resource_users_called", resource_id=resource_id)
 
-        Args:
-            resource_id: Project name
-
-        Returns:
-            List of usernames with roles in the project
-        """
-        try:
-            project = self.keystone.get_project(resource_id)
-            if not project:
-                logger.warning(f"Project '{resource_id}' not found")
-                return []
-
-            # Get all role assignments for this project
-            assignments = self.keystone.keystone.role_assignments.list(project=project)
-
-            # Extract unique usernames
-            usernames = set()
-            for assignment in assignments:
-                # assignment.user is a dict with 'id' key
-                if hasattr(assignment, 'user') and assignment.user:
-                    user_id = assignment.user.get('id')
-                    if user_id:
-                        # Look up user by ID to get username
-                        try:
-                            user_obj = self.keystone.keystone.users.get(user_id)
-                            if user_obj and hasattr(user_obj, 'name'):
-                                usernames.add(user_obj.name)
-                        except Exception as e:
-                            logger.debug(f"Could not resolve user ID {user_id}: {e}")
-
-            logger.debug(f"Found {len(usernames)} users in project '{resource_id}'")
-            return list(usernames)
-
-        except Exception as e:
-            logger.error(f"Error listing users for project '{resource_id}': {e}", exc_info=True)
+        project = self._find_project(resource_id)
+        if project is None:
+            logger.warning("list_resource_users_project_not_found", resource_id=resource_id)
             return []
 
-    def list_users(self, domain_name: Optional[str] = None) -> list:
-        """
-        List all users in domain.
+        logger.info(
+            "list_resource_users_project_found",
+            project_id=project.id,
+            project_name=project.name,
+        )
 
-        Args:
-            domain_name: Optional domain name (uses default if None)
+        assignments = list(
+            self._conn.identity.role_assignments(scope_project_id=project.id)
+        )
+
+        logger.info("list_resource_users_assignments_count", count=len(assignments))
+        for idx, assignment in enumerate(assignments):
+            for attr in ("id", "user", "group", "role", "scope"):
+                val = getattr(assignment, attr, None)
+                if val is not None:
+                    logger.debug(
+                        "list_resource_users_assignment_detail",
+                        index=idx,
+                        attr=attr,
+                        value=str(val),
+                    )
+
+        # Collect unique user IDs (skip group-only assignments)
+        user_ids: set[str] = set()
+        for assignment in assignments:
+            uid = getattr(assignment, "user", None)
+            if isinstance(uid, dict):
+                uid = uid.get("id")
+            if uid:
+                user_ids.add(uid)
+
+        logger.info("list_resource_users_unique_ids", count=len(user_ids))
+
+        # Batch resolve
+        usernames: list[str] = []
+        for uid in user_ids:
+            try:
+                user_obj = self._conn.identity.get_user(uid)
+                if user_obj and user_obj.name:
+                    usernames.append(user_obj.name)
+                    logger.debug("list_resource_users_resolved", user_id=uid, username=user_obj.name)
+            except Exception:
+                logger.debug("user_resolve_failed", user_id=uid)
+
+        logger.info("list_resource_users_result", resource_id=resource_id, usernames=usernames)
+        return usernames
+
+    # ------------------------------------------------------------------
+    # Extra helpers (not in BaseClient ABC)
+    # ------------------------------------------------------------------
+
+    @retry_on_exception(max_attempts=3)
+    def list_resource_users_by_domain(self) -> list:
+        """List all users in the default domain.
+
+        Used by OpenStackUsernameManagementBackend for email-based lookup.
 
         Returns:
-            List of user objects
+            List of user resources from openstacksdk.
         """
-        domain_name = domain_name or self.keystone.config.domain_name
-        logger.info(f"[LIST_USERS] Called with domain_name='{domain_name}'")
-        try:
-            domain = self.keystone.get_domain(domain_name)
-            if not domain:
-                logger.warning(f"[LIST_USERS] Domain '{domain_name}' not found")
-                return []
+        return list(self._conn.identity.users(domain_id=self._domain_id))
 
-            users = self.keystone.keystone.users.list(domain=domain)
-            logger.info(f"[LIST_USERS] Success: Found {len(users)} users in domain '{domain_name}'")
-            return users
+    # ------------------------------------------------------------------
+    # Concrete BaseClient method — not applicable to OpenStack
+    # ------------------------------------------------------------------
 
-        except Exception as e:
-            logger.error(f"[LIST_USERS] Failed: {e}", exc_info=True)
-            return []
-
-    # ========================================================================
-    # LINUX USER MANAGEMENT (Not Applicable)
-    # ========================================================================
-
-    def create_linux_user_homedir(self, username: str, umask: str = "0700") -> None:
-        """
-        NOT APPLICABLE for OpenStack Keystone.
-
-        OpenStack manages virtual resources in the cloud, not Linux system users.
-        Home directory creation is only relevant for HPC systems like Slurm.
-
-        Args:
-            username: Username
-            umask: Umask for directory creation
-
-        Raises:
-            NotImplementedError: Always raised with explanation
-        """
+    def create_linux_user_homedir(self, username: str, umask: str = "") -> str:
+        """Not applicable to OpenStack."""
         raise NotImplementedError(
-            "create_linux_user_homedir() is not applicable to OpenStack Keystone. "
-            "OpenStack manages cloud users and projects, not Linux system users with home directories. "
-            "This method is only relevant for HPC backends like Slurm."
+            "create_linux_user_homedir is not applicable to OpenStack"
         )

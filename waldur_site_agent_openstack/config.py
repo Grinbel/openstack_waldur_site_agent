@@ -10,20 +10,17 @@ Configuration Flow:
         └── OpenStackConfig.from_dict(backend_settings)
 """
 
-import logging
-from typing import Dict, Any, Optional
 from dataclasses import dataclass
+from typing import Any, Optional
 
-from waldur_site_agent_openstack.utils import setup_plugin_logger
+import structlog
 
-logger = logging.getLogger(__name__)
-setup_plugin_logger(logger)
+logger = structlog.get_logger()
 
 
 @dataclass
 class OpenStackConfig:
-    """
-    Configuration for OpenStack Keystone backend.
+    """Configuration for OpenStack backend.
 
     This configuration is extracted from backend_settings in the
     waldur-site-agent configuration file.
@@ -37,6 +34,7 @@ class OpenStackConfig:
               password: "secret"
               project_name: "admin"
               domain_name: "Default"
+              default_domain: "edugain"
               default_role: "_member_"
               create_users_if_not_exist: true
     """
@@ -53,7 +51,11 @@ class OpenStackConfig:
     project_domain_name: Optional[str] = "Default"
     region_name: Optional[str] = None
     interface: str = "public"
-    verify_ssl: bool = True # to overwrite if needed with your own config file. 
+    verify_ssl: bool = True
+
+    # Domain where tenant projects and users are created
+    # (separate from domain_name which is used for admin authentication)
+    default_domain: str = "Default"
 
     # User management settings
     default_role: str = "_member_"
@@ -61,11 +63,14 @@ class OpenStackConfig:
     sync_user_emails: bool = True
     user_enabled_by_default: bool = True
 
+    # Soft-delete: if False, delete_resource decommissions instead of destroying
+    hard_delete: bool = False
+
     # Retry settings
     max_retry_attempts: int = 2
     retry_delay_seconds: int = 5
 
-    def __post_init__(self):
+    def __post_init__(self) -> None:
         """Set default domain names if not provided."""
         if self.user_domain_name is None:
             self.user_domain_name = self.domain_name
@@ -73,23 +78,27 @@ class OpenStackConfig:
             self.project_domain_name = self.domain_name
 
     @classmethod
-    def from_backend_settings(cls, backend_settings: Dict[str, Any]) -> "OpenStackConfig":
-        """
-        Create configuration from backend_settings dictionary.
+    def from_backend_settings(
+        cls, backend_settings: dict[str, Any]
+    ) -> "OpenStackConfig":
+        """Create configuration from backend_settings dictionary.
 
         This is the main initialization method called by the backend.
 
         Args:
-            backend_settings: Dictionary "backend_settings" entry from waldur-site-agent config file
+            backend_settings: Dictionary "backend_settings" entry from
+                waldur-site-agent config file.
 
         Returns:
-            OpenStackConfig instance
+            OpenStackConfig instance.
 
         Raises:
-            ValueError: If required settings are missing
+            ValueError: If required settings are missing.
         """
         required_fields = ["auth_url", "username", "password"]
-        missing_fields = [field for field in required_fields if field not in backend_settings]
+        missing_fields = [
+            field for field in required_fields if field not in backend_settings
+        ]
 
         if missing_fields:
             raise ValueError(
@@ -97,37 +106,31 @@ class OpenStackConfig:
                 f"{', '.join(missing_fields)}"
             )
 
-        # Extract only valid configuration fields
         valid_fields = cls.__dataclass_fields__.keys()
         filtered_settings = {
-            key: value
-            for key, value in backend_settings.items()
-            if key in valid_fields
+            key: value for key, value in backend_settings.items() if key in valid_fields
         }
 
         return cls(**filtered_settings)
 
     def validate(self) -> bool:
-        """
-        Validate configuration parameters.
+        """Validate configuration parameters.
 
         Returns:
-            True if configuration is valid
+            True if configuration is valid.
 
         Raises:
-            ValueError: If configuration is invalid
+            ValueError: If configuration is invalid.
         """
-        # Validate URL format
         if not self.auth_url.startswith(("http://", "https://")):
             raise ValueError(
-                f"Invalid auth_url format: {self.auth_url}."
-                f"Please check your auth_url in config or env file and try again"
+                f"Invalid auth_url format: {self.auth_url}. "
+                f"Must start with http:// or https://"
             )
-        # Validate credentials are not empty
+
         if not self.username or not self.password:
             raise ValueError("Username and password cannot be empty")
 
-        # Validate interface type
         valid_interfaces = ["public", "internal", "admin"]
         if self.interface not in valid_interfaces:
             raise ValueError(
@@ -135,22 +138,20 @@ class OpenStackConfig:
                 f"Must be one of: {', '.join(valid_interfaces)}"
             )
 
-        # Validate numeric ranges
         if self.max_retry_attempts < 0:
             raise ValueError("max_retry_attempts must be non-negative")
 
         if self.retry_delay_seconds < 0:
             raise ValueError("retry_delay_seconds must be non-negative")
 
-        logger.info("OpenStack configuration validated successfully")
+        logger.info("openstack_config_validated")
         return True
 
-    def get_keystone_auth_params(self) -> Dict[str, Any]:
-        """
-        Get authentication parameters for Keystone client.
+    def get_openstack_connect_kwargs(self) -> dict[str, Any]:
+        """Get keyword arguments for ``openstack.connect(**kwargs)``.
 
         Returns:
-            Dictionary with auth parameters for keystoneclient
+            Dictionary suitable for passing to ``openstack.connect()``.
         """
         return {
             "auth_url": self.auth_url,
@@ -159,14 +160,16 @@ class OpenStackConfig:
             "project_name": self.project_name,
             "user_domain_name": self.user_domain_name,
             "project_domain_name": self.project_domain_name,
+            "region_name": self.region_name,
+            "interface": self.interface,
+            "verify": self.verify_ssl,
         }
 
-    def sanitize_for_logging(self) -> Dict[str, Any]:
-        """
-        Get configuration dict with sensitive values masked for logging.
+    def sanitize_for_logging(self) -> dict[str, Any]:
+        """Get configuration dict with sensitive values masked for logging.
 
         Returns:
-            Dictionary with masked sensitive values
+            Dictionary with masked sensitive values.
         """
         return {
             "auth_url": self.auth_url,
@@ -174,6 +177,7 @@ class OpenStackConfig:
             "password": "***REDACTED***",
             "project_name": self.project_name,
             "domain_name": self.domain_name,
+            "default_domain": self.default_domain,
             "user_domain_name": self.user_domain_name,
             "project_domain_name": self.project_domain_name,
             "region_name": self.region_name,
@@ -185,4 +189,5 @@ class OpenStackConfig:
             "create_users_if_not_exist": self.create_users_if_not_exist,
             "sync_user_emails": self.sync_user_emails,
             "user_enabled_by_default": self.user_enabled_by_default,
+            "hard_delete": self.hard_delete,
         }
