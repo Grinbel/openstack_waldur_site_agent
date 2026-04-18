@@ -71,7 +71,7 @@ def retry_on_exception(
                     last_exception = e
                     if attempt == max_attempts:
                         logger.error(
-                            "function_failed_after_max_attempts",
+                            "plugin.retry.exhausted",
                             function=func.__name__,
                             max_attempts=max_attempts,
                             error=str(e),
@@ -82,11 +82,11 @@ def retry_on_exception(
                         base_delay * (exponential_base ** (attempt - 1)), max_delay
                     )
                     logger.warning(
-                        "function_retrying",
+                        "plugin.retry.attempt",
                         function=func.__name__,
                         attempt=attempt,
                         max_attempts=max_attempts,
-                        delay=delay,
+                        delay_seconds=delay,
                         error=str(e),
                     )
                     time.sleep(delay)

@@ -59,12 +59,13 @@ class OpenStackBackend(BaseBackend):
             self.backend_type = "openstack"
 
             logger.info(
-                "openstack_backend_initialized",
+                "plugin.backend.initialized",
                 auth_url=self.config.auth_url,
                 default_domain=self.config.default_domain,
             )
             logger.debug(
-                "openstack_backend_config", config=self.config.sanitize_for_logging()
+                "plugin.backend.config_loaded",
+                config=self.config.sanitize_for_logging(),
             )
 
         except Exception as e:
@@ -86,10 +87,10 @@ class OpenStackBackend(BaseBackend):
         """
         try:
             self.client._conn.authorize()
-            logger.debug("ping_success")
+            logger.debug("keystone.ping.ok")
             return True
         except Exception as err:
-            logger.error("ping_failed", error=str(err))
+            logger.error("keystone.ping.failed", error=str(err))
             if raise_exception:
                 raise BackendError(f"Cannot connect to OpenStack: {err}") from err
             return False
@@ -106,44 +107,52 @@ class OpenStackBackend(BaseBackend):
         # Check 1: connectivity
         try:
             self.client._conn.authorize()
-            log.info("check_connectivity", result="ok")
+            log.info("keystone.auth.checked", result="ok")
         except Exception as e:
-            log.error("check_connectivity", result="failed", error=str(e))
+            log.error("keystone.auth.checked", result="failed", error=str(e))
             checks_passed = False
 
         # Check 2: domain resolution (already resolved at init, but verify)
         try:
             domain = self.client._conn.identity.find_domain(self.config.default_domain)
             if domain:
-                log.info("check_domain", result="ok", domain=self.config.default_domain)
+                log.info(
+                    "keystone.domain.checked",
+                    result="ok",
+                    domain=self.config.default_domain,
+                )
             else:
                 log.warning(
-                    "check_domain",
+                    "keystone.domain.checked",
                     result="not_found",
                     domain=self.config.default_domain,
                 )
                 checks_passed = False
         except Exception as e:
-            log.error("check_domain", result="failed", error=str(e))
+            log.error("keystone.domain.checked", result="failed", error=str(e))
             checks_passed = False
 
         # Check 3: default role
         try:
             role = self.client._conn.identity.find_role(self.config.default_role)
             if role:
-                log.info("check_role", result="ok", role=self.config.default_role)
+                log.info(
+                    "keystone.role.checked", result="ok", role=self.config.default_role
+                )
             else:
                 log.warning(
-                    "check_role", result="not_found", role=self.config.default_role
+                    "keystone.role.checked",
+                    result="not_found",
+                    role=self.config.default_role,
                 )
                 checks_passed = False
         except Exception as e:
-            log.error("check_role", result="failed", error=str(e))
+            log.error("keystone.role.checked", result="failed", error=str(e))
 
         if checks_passed:
-            log.info("diagnostics_complete", result="all_passed")
+            log.info("plugin.diagnostic.completed", result="all_passed")
         else:
-            log.warning("diagnostics_complete", result="some_failed")
+            log.warning("plugin.diagnostic.completed", result="some_failed")
 
         return checks_passed
 
@@ -264,7 +273,7 @@ class OpenStackBackend(BaseBackend):
 
     def create_user_homedirs(self, usernames: set[str], umask: str = "0700") -> None:
         """Not applicable to OpenStack — no-op."""
-        logger.debug("create_user_homedirs_skipped", count=len(usernames))
+        logger.debug("plugin.user_homedirs.skipped", count=len(usernames))
 
     def delete_resource(self, waldur_resource: WaldurResource, **kwargs: str) -> None:
         """Soft-delete: decommission the project instead of destroying it.
@@ -278,8 +287,13 @@ class OpenStackBackend(BaseBackend):
             **kwargs: Additional parameters.
         """
         resource_backend_id = waldur_resource.backend_id
+        waldur_resource_uuid = str(waldur_resource.uuid) if waldur_resource.uuid else None
         if not resource_backend_id or not resource_backend_id.strip():
-            logger.warning("delete_skipped_no_backend_id")
+            logger.warning(
+                "plugin.resource.delete_skipped",
+                reason="no_backend_id",
+                waldur_resource_uuid=waldur_resource_uuid,
+            )
             return
 
         if self.config.hard_delete:
@@ -289,7 +303,10 @@ class OpenStackBackend(BaseBackend):
             # Soft-delete: decommission
             result = self.client._decommission_project(resource_backend_id)
             logger.info(
-                "resource_decommissioned", backend_id=resource_backend_id, result=result
+                "plugin.resource.decommissioned",
+                resource_backend_id=resource_backend_id,
+                waldur_resource_uuid=waldur_resource_uuid,
+                result=result,
             )
 
     # ------------------------------------------------------------------
@@ -330,9 +347,9 @@ class OpenStackUsernameManagementBackend(AbstractUsernameManagementBackend):
             else:
                 self.config = None
                 self.client = None
-            logger.info("username_management_backend_initialized")
+            logger.info("plugin.username_mgmt.initialized")
         except Exception as e:
-            logger.warning("username_management_init_failed", error=str(e))
+            logger.warning("plugin.username_mgmt.init_failed", error=str(e))
             self.config = None
             self.client = None
 
@@ -362,7 +379,9 @@ class OpenStackUsernameManagementBackend(AbstractUsernameManagementBackend):
             )
 
         logger.info(
-            "username_generated", username=username, user_uuid=str(offering_user.uuid)
+            "keystone.username.generated",
+            user=username,
+            user_uuid=str(offering_user.uuid),
         )
         return username
 
@@ -383,14 +402,16 @@ class OpenStackUsernameManagementBackend(AbstractUsernameManagementBackend):
             for user in users:
                 if hasattr(user, "email") and user.email == offering_user.user_email:
                     logger.info(
-                        "username_found",
-                        username=user.name,
-                        email=offering_user.user_email,
+                        "keystone.username.found",
+                        user=user.name,
+                        user_email=offering_user.user_email,
                     )
                     return user.name
             return None
         except Exception as e:
             logger.error(
-                "username_lookup_failed", email=offering_user.user_email, error=str(e)
+                "keystone.username.lookup_failed",
+                user_email=offering_user.user_email,
+                error=str(e),
             )
             return None

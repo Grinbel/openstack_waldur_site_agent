@@ -65,7 +65,7 @@ class OpenStackClient(BaseClient):
         self._domain_id: str = self._resolve_domain_id()
         self._role_id: str = self._resolve_role_id()
         logger.info(
-            "openstack_client_initialized",
+            "keystone.client.initialized",
             auth_url=config.auth_url,
             default_domain=config.default_domain,
         )
@@ -137,7 +137,7 @@ class OpenStackClient(BaseClient):
             domain_id=self._domain_id,
             enabled=self.config.user_enabled_by_default,
         )
-        logger.info("user_created", username=username)
+        logger.info("keystone.user.created", user=username)
         return user
 
     def update_project_enabled(self, name: str, enabled: bool) -> bool:
@@ -152,10 +152,14 @@ class OpenStackClient(BaseClient):
         """
         project = self._find_project(name)
         if project is None:
-            logger.warning("project_not_found", project=name)
+            logger.warning(
+                "keystone.project.not_found", resource_backend_id=name, action="enable_toggle"
+            )
             return False
         self._conn.identity.update_project(project.id, enabled=enabled)
-        logger.info("project_enabled_updated", project=name, enabled=enabled)
+        logger.info(
+            "keystone.project.enabled_changed", resource_backend_id=name, enabled=enabled
+        )
         return True
 
     def _tag_project(self, project_id: str, tag: str) -> None:
@@ -164,7 +168,10 @@ class OpenStackClient(BaseClient):
             self._conn.identity.update_project(project_id, tags=[tag])
         except Exception as exc:
             logger.warning(
-                "project_tag_failed", project_id=project_id, tag=tag, error=str(exc)
+                "keystone.project.tag_failed",
+                project_id=project_id,
+                tag=tag,
+                error=str(exc),
             )
 
     @retry_on_exception(max_attempts=3)
@@ -201,7 +208,11 @@ class OpenStackClient(BaseClient):
                     except Exception:
                         pass
         except Exception as exc:
-            logger.warning("decommission_revoke_failed", project=name, error=str(exc))
+            logger.warning(
+                "keystone.project.decommission_revoke_failed",
+                resource_backend_id=name,
+                error=str(exc),
+            )
 
         # 2. Stop all VMs in the project
         try:
@@ -209,7 +220,11 @@ class OpenStackClient(BaseClient):
                 if server.status == "ACTIVE":
                     self._conn.compute.stop_server(server.id)
         except Exception as exc:
-            logger.warning("decommission_stop_vms_failed", project=name, error=str(exc))
+            logger.warning(
+                "nova.servers.stop_failed",
+                resource_backend_id=name,
+                error=str(exc),
+            )
 
         # 3. Detach all volumes
         try:
@@ -223,7 +238,9 @@ class OpenStackClient(BaseClient):
                         pass
         except Exception as exc:
             logger.warning(
-                "decommission_detach_volumes_failed", project=name, error=str(exc)
+                "cinder.volumes.detach_failed",
+                resource_backend_id=name,
+                error=str(exc),
             )
 
         # 4. Disable the project
@@ -232,7 +249,7 @@ class OpenStackClient(BaseClient):
         # 5. Tag with "deleted_on_waldur"
         self._tag_project(project.id, "deleted_on_waldur")
 
-        logger.info("project_decommissioned", project=name)
+        logger.info("keystone.project.decommissioned", resource_backend_id=name)
         return f"Project '{name}' decommissioned (disabled + tagged)"
 
     # ------------------------------------------------------------------
@@ -292,9 +309,9 @@ class OpenStackClient(BaseClient):
                 description=description or f"Waldur managed: {safe_name}",
                 enabled=True,
             )
-            logger.info("project_created", project=safe_name)
+            logger.info("keystone.project.created", resource_backend_id=safe_name)
         except openstack.exceptions.ConflictException:
-            logger.debug("project_already_exists", project=safe_name)
+            logger.debug("keystone.project.already_exists", resource_backend_id=safe_name)
         return safe_name
 
     @retry_on_exception(max_attempts=3)
@@ -319,7 +336,7 @@ class OpenStackClient(BaseClient):
             return f"Project '{name}' not found"
 
         self._conn.identity.delete_project(project.id)
-        logger.info("project_deleted", project=name)
+        logger.info("keystone.project.deleted", resource_backend_id=name)
         return f"Project '{name}' deleted"
 
     @retry_on_exception(max_attempts=3)
@@ -349,11 +366,15 @@ class OpenStackClient(BaseClient):
 
         if nova_quotas:
             self._conn.compute.update_quota_set(project.id, **nova_quotas)
-            logger.debug("nova_quotas_set", project=resource_id, quotas=nova_quotas)
+            logger.debug(
+                "nova.quota.set", resource_backend_id=resource_id, quotas=nova_quotas
+            )
 
         if cinder_quotas:
             self._conn.block_storage.update_quota_set(project.id, **cinder_quotas)
-            logger.debug("cinder_quotas_set", project=resource_id, quotas=cinder_quotas)
+            logger.debug(
+                "cinder.quota.set", resource_backend_id=resource_id, quotas=cinder_quotas
+            )
 
         if swift_value is not None:
             try:
@@ -361,10 +382,14 @@ class OpenStackClient(BaseClient):
                     account=project.id,
                     **{"x-account-meta-quota-bytes": str(swift_value)},
                 )
-                logger.debug("swift_quota_set", project=resource_id, bytes=swift_value)
+                logger.debug(
+                    "swift.quota.set", resource_backend_id=resource_id, bytes=swift_value
+                )
             except Exception as exc:
                 logger.warning(
-                    "swift_quota_set_failed", project=resource_id, error=str(exc)
+                    "swift.quota.set_failed",
+                    resource_backend_id=resource_id,
+                    error=str(exc),
                 )
 
         return None
@@ -386,7 +411,9 @@ class OpenStackClient(BaseClient):
                 if val is not None:
                     merged[key] = val
         except Exception as exc:
-            logger.warning("nova_quota_get_failed", project=resource_id, error=str(exc))
+            logger.warning(
+                "nova.quota.get_failed", resource_backend_id=resource_id, error=str(exc)
+            )
 
         # Cinder (per volume type)
         try:
@@ -397,7 +424,7 @@ class OpenStackClient(BaseClient):
                     merged[key] = val
         except Exception as exc:
             logger.warning(
-                "cinder_quota_get_failed", project=resource_id, error=str(exc)
+                "cinder.quota.get_failed", resource_backend_id=resource_id, error=str(exc)
             )
 
         # Swift
@@ -407,7 +434,9 @@ class OpenStackClient(BaseClient):
             if quota_bytes is not None:
                 merged[SWIFT_QUOTA_KEY] = int(quota_bytes)
         except Exception as exc:
-            logger.debug("swift_quota_get_skipped", project=resource_id, error=str(exc))
+            logger.debug(
+                "swift.quota.get_skipped", resource_backend_id=resource_id, error=str(exc)
+            )
 
         return merged
 
@@ -471,9 +500,9 @@ class OpenStackClient(BaseClient):
             project.id, user.id, self._role_id
         )
         logger.info(
-            "association_created",
-            username=username,
-            project=resource_id,
+            "keystone.role.assigned",
+            user=username,
+            resource_backend_id=resource_id,
             role=self.config.default_role,
         )
         return (
@@ -507,13 +536,15 @@ class OpenStackClient(BaseClient):
                     )
                 except Exception as exc:
                     logger.warning(
-                        "role_revoke_failed",
-                        username=username,
-                        project=resource_id,
+                        "keystone.role.revoke_failed",
+                        user=username,
+                        resource_backend_id=resource_id,
                         error=str(exc),
                     )
 
-        logger.info("association_deleted", username=username, project=resource_id)
+        logger.info(
+            "keystone.roles.revoked", user=username, resource_backend_id=resource_id
+        )
         return f"Revoked all roles from '{username}' in '{resource_id}'"
 
     def get_usage_report(
@@ -530,30 +561,37 @@ class OpenStackClient(BaseClient):
         on a project without requiring a specific user/group filter.
         Batches user ID resolution to avoid N+1 lookups.
         """
-        logger.info("list_resource_users_called", resource_id=resource_id)
-
         project = self._find_project(resource_id)
         if project is None:
-            logger.warning("list_resource_users_project_not_found", resource_id=resource_id)
+            logger.warning(
+                "keystone.project.not_found",
+                resource_backend_id=resource_id,
+                action="list_users",
+            )
             return []
 
-        logger.info(
-            "list_resource_users_project_found",
+        logger.debug(
+            "keystone.users.project_resolved",
+            resource_backend_id=resource_id,
             project_id=project.id,
-            project_name=project.name,
         )
 
         assignments = list(
             self._conn.identity.role_assignments(scope_project_id=project.id)
         )
 
-        logger.info("list_resource_users_assignments_count", count=len(assignments))
+        logger.debug(
+            "keystone.users.assignments_fetched",
+            resource_backend_id=resource_id,
+            count=len(assignments),
+        )
         for idx, assignment in enumerate(assignments):
             for attr in ("id", "user", "group", "role", "scope"):
                 val = getattr(assignment, attr, None)
                 if val is not None:
                     logger.debug(
-                        "list_resource_users_assignment_detail",
+                        "keystone.users.assignment_detail",
+                        resource_backend_id=resource_id,
                         index=idx,
                         attr=attr,
                         value=str(val),
@@ -568,8 +606,6 @@ class OpenStackClient(BaseClient):
             if uid:
                 user_ids.add(uid)
 
-        logger.info("list_resource_users_unique_ids", count=len(user_ids))
-
         # Batch resolve
         usernames: list[str] = []
         for uid in user_ids:
@@ -577,11 +613,19 @@ class OpenStackClient(BaseClient):
                 user_obj = self._conn.identity.get_user(uid)
                 if user_obj and user_obj.name:
                     usernames.append(user_obj.name)
-                    logger.debug("list_resource_users_resolved", user_id=uid, username=user_obj.name)
-            except Exception:
-                logger.debug("user_resolve_failed", user_id=uid)
+                    logger.debug(
+                        "keystone.user.resolved", user=user_obj.name, user_id=uid
+                    )
+            except Exception as exc:
+                logger.debug(
+                    "keystone.user.resolve_failed", user_id=uid, error=str(exc)
+                )
 
-        logger.info("list_resource_users_result", resource_id=resource_id, usernames=usernames)
+        logger.info(
+            "keystone.users.listed",
+            resource_backend_id=resource_id,
+            count=len(usernames),
+        )
         return usernames
 
     # ------------------------------------------------------------------
