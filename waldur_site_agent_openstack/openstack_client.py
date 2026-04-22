@@ -634,14 +634,28 @@ class OpenStackClient(BaseClient):
 
     @retry_on_exception(max_attempts=3)
     def list_resource_users_by_domain(self) -> list:
-        """List all users in the default domain.
-
-        Used by OpenStackUsernameManagementBackend for email-based lookup.
+        """List all users in the managed domain.
 
         Returns:
             List of user resources from openstacksdk.
         """
         return list(self._conn.identity.users(domain_id=self._domain_id))
+
+    @retry_on_exception(max_attempts=3)
+    def find_user_by_name(self, name: str) -> Optional[Any]:
+        """Find a Keystone user by ``name`` in the managed domain.
+
+        Used by :class:`OpenStackUsernameManagementBackend.get_username`
+        to cheaply check whether a user with the candidate name already
+        exists (O(1) lookup rather than listing the whole domain).
+
+        Args:
+            name: Candidate Keystone user name.
+
+        Returns:
+            The user resource, or ``None`` if not found.
+        """
+        return self._conn.identity.find_user(name, domain_id=self._domain_id)
 
     # ------------------------------------------------------------------
     # Concrete BaseClient method — not applicable to OpenStack

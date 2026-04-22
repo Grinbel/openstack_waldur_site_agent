@@ -51,22 +51,22 @@ class TestInit:
 
 
 class TestGenerateUsername:
-    def test_from_email(self, username_backend):
+    def test_full_email_is_username(self, username_backend):
+        """Keystone user name equals the full (lowercased) email."""
         offering_user = Mock()
         offering_user.uuid = "user-uuid-123"
         offering_user.user_email = "john.doe@university.fr"
 
         username = username_backend.generate_username(offering_user)
-        assert username == "john.doe"
+        assert username == "john.doe@university.fr"
 
-    def test_sanitizes_email(self, username_backend):
+    def test_lowercases_and_sanitizes(self, username_backend):
         offering_user = Mock()
         offering_user.uuid = "user-uuid-456"
-        offering_user.user_email = "--invalid+chars@example.com"
+        offering_user.user_email = "John+Tag@Example.COM"
 
         username = username_backend.generate_username(offering_user)
-        # Leading non-alnum stripped, + removed
-        assert username == "invalidchars"
+        assert username == "johntag@example.com"
 
     def test_no_email_raises(self, username_backend):
         offering_user = Mock()
@@ -78,27 +78,41 @@ class TestGenerateUsername:
 
 
 class TestGetUsername:
-    def test_found_by_email(self, username_backend, mock_connection):
+    def test_found_by_name(self, username_backend, mock_connection):
+        """find_user_by_name returns a user ⇒ the candidate name is returned."""
         offering_user = Mock()
         offering_user.uuid = "user-uuid-123"
         offering_user.user_email = "alice@example.com"
 
-        fake_user = Mock(name="alice", email="alice@example.com")
-        fake_user.name = "alice"
-        mock_connection.identity.users.return_value = [fake_user]
+        fake_user = Mock()
+        fake_user.name = "alice@example.com"
+        mock_connection.identity.find_user.return_value = fake_user
 
         result = username_backend.get_username(offering_user)
-        assert result == "alice"
+        assert result == "alice@example.com"
 
     def test_not_found(self, username_backend, mock_connection):
         offering_user = Mock()
         offering_user.uuid = "user-uuid-456"
         offering_user.user_email = "nobody@example.com"
 
-        mock_connection.identity.users.return_value = []
+        mock_connection.identity.find_user.return_value = None
 
         result = username_backend.get_username(offering_user)
         assert result is None
+
+    def test_lookup_uses_sanitized_email(self, username_backend, mock_connection):
+        """Lookup should query with the lowercased, sanitized candidate."""
+        offering_user = Mock()
+        offering_user.uuid = "user-uuid-lookup"
+        offering_user.user_email = "Bob@Example.COM"
+
+        mock_connection.identity.find_user.return_value = None
+
+        username_backend.get_username(offering_user)
+        # first positional arg of find_user is the candidate name
+        args, _ = mock_connection.identity.find_user.call_args
+        assert args[0] == "bob@example.com"
 
     def test_no_client(self):
         """When client is None (no settings), returns None."""

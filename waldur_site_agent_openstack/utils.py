@@ -101,9 +101,9 @@ def retry_on_exception(
 
 
 def sanitize_for_openstack(name: str) -> str:
-    """Sanitize a name for use in OpenStack.
+    """Sanitize a name for use as an OpenStack project name.
 
-    OpenStack has restrictions on project/user names:
+    OpenStack has restrictions on project names:
     - Must start with alphanumeric
     - Can contain alphanumeric, dash, underscore, period
     - Cannot be only numbers
@@ -125,6 +125,41 @@ def sanitize_for_openstack(name: str) -> str:
         sanitized = "sanitizer_default_name"
 
     return sanitized
+
+
+def sanitize_username_for_keystone(email: str) -> str:
+    """Sanitize an email into a Keystone user name.
+
+    The Keystone user name is kept equal to the user's email so that a
+    federated login (eduGAIN → Keycloak → Keystone OIDC mapping that emits
+    ``local.user.name = <email claim>``) resolves to the same Keystone user
+    the plugin pre-creates. ``@`` is allowed in Keystone user names, so it
+    is preserved here — unlike :func:`sanitize_for_openstack`, which is for
+    project names where ``@`` would be unusual.
+
+    Normalizations applied:
+    - Trimmed and lowercased (emails are case-insensitive in practice;
+      also prevents accidental duplicate Keystone users).
+    - Only ``[a-z0-9@._-]`` kept; anything else is dropped.
+
+    Args:
+        email: The user's email address.
+
+    Returns:
+        A Keystone-safe user name.
+
+    Raises:
+        ValueError: If the email is empty or sanitizes to an empty string.
+    """
+    if not email:
+        raise ValueError("Email is required to generate a Keystone user name")
+
+    name = re.sub(r"[^a-z0-9@._\-]", "", email.strip().lower())
+    if not name:
+        raise ValueError(
+            f"Email {email!r} produces an empty user name after sanitization"
+        )
+    return name
 
 
 def validate_backend_id(

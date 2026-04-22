@@ -18,7 +18,10 @@ from waldur_site_agent.backend.exceptions import BackendError
 
 from waldur_site_agent_openstack.config import OpenStackConfig
 from waldur_site_agent_openstack.openstack_client import OpenStackClient
-from waldur_site_agent_openstack.utils import sanitize_for_openstack
+from waldur_site_agent_openstack.utils import (
+    sanitize_for_openstack,
+    sanitize_username_for_keystone,
+)
 
 logger = structlog.get_logger()
 
@@ -353,30 +356,48 @@ class OpenStackUsernameManagementBackend(AbstractUsernameManagementBackend):
             self.config = None
             self.client = None
 
-    def generate_username(self, offering_user: OfferingUser) -> str:
-        """Generate a username from the user's email address.
+    def _log_offering_user_payload(
+        self, offering_user: OfferingUser, action: str
+    ) -> None:
+        """Dump all non-UNSET fields of the OfferingUser Waldur sent us.
 
-        Takes the local part (before @) and sanitizes it for OpenStack.
+        Runs before any sanitization / branching so we can see exactly
+        which fields Mastermind populated (and which are blank) when
+        something in the identity-sync flow goes wrong.
+        """
+        try:
+            payload = offering_user.to_dict()
+        except Exception as e:  # pragma: no cover - defensive
+            payload = {"_to_dict_failed": str(e)}
+        logger.info(
+            "keystone.username.offering_user_payload",
+            action=action,
+            user_uuid=str(getattr(offering_user, "uuid", "")),
+            state=str(getattr(offering_user, "state", "")),
+            offering_user=payload,
+        )
+
+    def generate_username(self, offering_user: OfferingUser) -> str:
+        """Generate a Keystone user name from the user's email address.
+
+        The full email is used so that a federated login (eduGAIN via Keycloak,
+        mapped into the managed Keystone domain) resolves to the same user
+        the plugin pre-creates. See :func:`sanitize_username_for_keystone`.
 
         Args:
             offering_user: The offering user object from Waldur.
 
         Returns:
-            Generated username.
+            Generated Keystone user name.
 
         Raises:
-            ValueError: If username cannot be generated.
+            ValueError: If the email is missing or produces an empty name.
         """
+        self._log_offering_user_payload(offering_user, action="generate")
         if not offering_user.user_email:
             raise ValueError(f"No email address provided for user {offering_user.uuid}")
 
-        email_local_part = offering_user.user_email.split("@")[0]
-        username = sanitize_for_openstack(email_local_part)
-
-        if not username:
-            raise ValueError(
-                f"Email {offering_user.user_email} cannot be converted to valid username"
-            )
+        username = sanitize_username_for_keystone(offering_user.user_email)
 
         logger.info(
             "keystone.username.generated",
@@ -386,32 +407,44 @@ class OpenStackUsernameManagementBackend(AbstractUsernameManagementBackend):
         return username
 
     def get_username(self, offering_user: OfferingUser) -> Optional[str]:
-        """Get existing username from OpenStack Keystone by email lookup.
+        """Return the Keystone user name if a user with ``name == <email>`` already exists.
 
         Args:
             offering_user: The offering user object from Waldur.
 
         Returns:
-            Existing username if found, None otherwise.
+            The existing Keystone user name, or ``None`` if no such user exists
+            or the client / email is unavailable.
         """
+        self._log_offering_user_payload(offering_user, action="lookup")
         if not self.client or not offering_user.user_email:
             return None
 
         try:
-            users = self.client.list_resource_users_by_domain()
-            for user in users:
-                if hasattr(user, "email") and user.email == offering_user.user_email:
-                    logger.info(
-                        "keystone.username.found",
-                        user=user.name,
-                        user_email=offering_user.user_email,
-                    )
-                    return user.name
+            candidate = sanitize_username_for_keystone(offering_user.user_email)
+        except ValueError as e:
+            logger.warning(
+                "keystone.username.candidate_invalid",
+                user_email=offering_user.user_email,
+                error=str(e),
+            )
             return None
+
+        try:
+            user = self.client.find_user_by_name(candidate)
+            if user is None:
+                return None
+            logger.info(
+                "keystone.username.found",
+                user=candidate,
+                user_uuid=str(offering_user.uuid),
+            )
+            return candidate
         except Exception as e:
             logger.error(
                 "keystone.username.lookup_failed",
                 user_email=offering_user.user_email,
+                candidate=candidate,
                 error=str(e),
             )
             return None
