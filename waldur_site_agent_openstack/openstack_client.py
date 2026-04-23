@@ -273,6 +273,7 @@ class OpenStackClient(BaseClient):
     @retry_on_exception(max_attempts=3)
     def get_resource(self, resource_id: str) -> Optional[ClientResource]:
         """Get project by name."""
+
         project = self._find_project(resource_id)
         if project is None:
             return None
@@ -532,18 +533,42 @@ class OpenStackClient(BaseClient):
             count=len(assignments),
         )
         for i, assignment in enumerate(assignments):
+            assignment_payload = (
+                assignment.to_dict()
+                if hasattr(assignment, "to_dict")
+                else vars(assignment)
+                if hasattr(assignment, "__dict__")
+                else str(assignment)
+            )
             logger.info(
                 "assignment_detail",
                 index=i,
                 username=username,
                 project=resource_id,
-                content=vars(assignment) if hasattr(assignment, '__dict__') else str(assignment),
+                content=assignment_payload,
             )
         
         for assignment in assignments:
-            role_id = getattr(assignment, "role", {})
-            if isinstance(role_id, dict):
-                role_id = role_id.get("id")
+            assignment_payload = (
+                assignment.to_dict()
+                if hasattr(assignment, "to_dict")
+                else vars(assignment)
+                if hasattr(assignment, "__dict__")
+                else {}
+            )
+            role_id = None
+            if isinstance(assignment_payload, dict):
+                role_candidate = assignment_payload.get("role", assignment_payload)
+                if isinstance(role_candidate, dict):
+                    role_id = role_candidate.get("id")
+                elif isinstance(role_candidate, str):
+                    role_id = role_candidate
+
+            if not role_id:
+                role_id = getattr(assignment, "role", None)
+                if isinstance(role_id, dict):
+                    role_id = role_id.get("id")
+
             if role_id:
                 try:
                     self._conn.identity.unassign_project_role_from_user(
@@ -556,6 +581,13 @@ class OpenStackClient(BaseClient):
                         resource_backend_id=resource_id,
                         error=str(exc),
                     )
+            else:
+                logger.warning(
+                    "keystone.role.revoke_skipped",
+                    user=username,
+                    resource_backend_id=resource_id,
+                    assignment=assignment_payload,
+                )
 
         # Verify by checking remaining assignments
         remaining_assignments = list(

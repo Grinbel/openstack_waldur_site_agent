@@ -179,6 +179,27 @@ class TestDeleteAssociation:
         assert "Revoked" in result
         assert mock_connection.identity.unassign_project_role_from_user.call_count == 2
 
+    def test_revokes_roles_when_assignment_is_direct_role_payload(
+        self, openstack_client, mock_connection
+    ):
+        fake_proj = Mock(id="proj-id")
+        fake_user = Mock(id="user-id")
+        mock_connection.identity.find_project.return_value = fake_proj
+        mock_connection.identity.find_user.return_value = fake_user
+
+        assignment = Mock()
+        assignment.to_dict.return_value = {
+            "id": "role-1",
+            "name": "_member_",
+            "links": {"self": "http://example/v3/roles/role-1"},
+            "location": {"project": {"id": "proj-id"}},
+        }
+        mock_connection.identity.role_assignments_filter.return_value = [assignment]
+
+        result = openstack_client.delete_association("alice", "proj-1")
+        assert "Revoked" in result
+        assert mock_connection.identity.unassign_project_role_from_user.call_count == 1
+
 
 # ── Quota Operations ─────────────────────────────────────────────────────
 
