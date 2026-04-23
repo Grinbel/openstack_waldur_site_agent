@@ -71,13 +71,13 @@ class UsageCollector:
 
             if not project or not metric_name:
                 logger.warning(
-                    "usage_metric_skipped", entry=entry, reason="missing fields"
+                    "usage.metric.skipped", entry=entry, reason="missing_fields"
                 )
                 continue
 
             component = METRIC_TO_COMPONENT.get(metric_name)
             if component is None:
-                logger.debug("usage_metric_unmapped", metric=metric_name)
+                logger.debug("usage.metric.unmapped", metric=metric_name)
                 continue
 
             # Apply unit_factor if available
@@ -103,7 +103,7 @@ class UsageCollector:
             )
 
         logger.info(
-            "usage_metrics_ingested", projects=len(report), raw_count=len(raw_metrics)
+            "usage.metrics.ingested", projects=len(report), raw_count=len(raw_metrics)
         )
         return report
 

@@ -10,6 +10,7 @@ from waldur_site_agent_openstack.utils import (
     format_openstack_error,
     retry_on_exception,
     sanitize_for_openstack,
+    sanitize_username_for_keystone,
     validate_backend_id,
 )
 
@@ -37,6 +38,42 @@ class TestSanitizeForOpenstack:
     def test_empty_fallback(self):
         """Completely invalid input returns fallback name."""
         assert sanitize_for_openstack("@#$") == "sanitizer_default_name"
+
+
+class TestSanitizeUsernameForKeystone:
+    """Full email is preserved (with '@' and '.') and lowercased."""
+
+    def test_passthrough_lowercase(self):
+        assert (
+            sanitize_username_for_keystone("john.doe@example.com")
+            == "john.doe@example.com"
+        )
+
+    def test_lowercases(self):
+        assert (
+            sanitize_username_for_keystone("John.Doe@Example.COM")
+            == "john.doe@example.com"
+        )
+
+    def test_strips_whitespace(self):
+        assert (
+            sanitize_username_for_keystone("  alice@test.org  ")
+            == "alice@test.org"
+        )
+
+    def test_drops_disallowed_chars(self):
+        assert (
+            sanitize_username_for_keystone("al!ice+tag@ex ample.com")
+            == "alicetag@example.com"
+        )
+
+    def test_empty_raises(self):
+        with pytest.raises(ValueError, match="Email is required"):
+            sanitize_username_for_keystone("")
+
+    def test_all_invalid_raises(self):
+        with pytest.raises(ValueError, match="empty user name"):
+            sanitize_username_for_keystone("!!!???")
 
 
 class TestValidateBackendId:

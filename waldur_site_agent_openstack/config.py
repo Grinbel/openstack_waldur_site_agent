@@ -144,7 +144,7 @@ class OpenStackConfig:
         if self.retry_delay_seconds < 0:
             raise ValueError("retry_delay_seconds must be non-negative")
 
-        logger.info("openstack_config_validated")
+        logger.info("config.openstack.validated")
         return True
 
     def get_openstack_connect_kwargs(self) -> dict[str, Any]:
