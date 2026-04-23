@@ -496,6 +496,21 @@ class OpenStackClient(BaseClient):
                 user=user_obj.id, project=project.id
             )
         )
+        logger.info(
+            "assignments_fetched",
+            username=username,
+            project=resource_id,
+            count=len(assignments),
+        )
+        for i, assignment in enumerate(assignments):
+            logger.info(
+                "assignment_detail",
+                index=i,
+                username=username,
+                project=resource_id,
+                content=vars(assignment) if hasattr(assignment, '__dict__') else str(assignment),
+            )
+        
         for assignment in assignments:
             role_id = getattr(assignment, "role", {})
             if isinstance(role_id, dict):
@@ -513,6 +528,21 @@ class OpenStackClient(BaseClient):
                         error=str(exc),
                     )
 
+        # Verify by checking remaining assignments
+        remaining_assignments = list(
+            self._conn.identity.role_assignments_filter(
+                user=user_obj.id, project=project.id
+            )
+        )
+        if remaining_assignments:
+            logger.error(
+                "association_delete_failed",
+                username=username,
+                project=resource_id,
+                remaining_count=len(remaining_assignments),
+            )
+            return f"Failed to revoke all roles from '{username}' in '{resource_id}' ({len(remaining_assignments)} remaining)"
+        
         logger.info("association_deleted", username=username, project=resource_id)
         return f"Revoked all roles from '{username}' in '{resource_id}'"
 
