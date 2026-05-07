@@ -34,7 +34,7 @@ class OpenStackConfig:
               password: "secret"
               project_name: "admin"
               domain_name: "Default"
-              default_domain: "edugain"
+              default_domain: "eduGAIN"
               default_role: "_member_"
               create_users_if_not_exist: true
     """
@@ -55,7 +55,7 @@ class OpenStackConfig:
 
     # Domain where tenant projects and users are created
     # (separate from domain_name which is used for admin authentication)
-    default_domain: str = "Default"
+    default_domain: str = "eduGAIN"
 
     # User management settings
     default_role: str = "_member_"

@@ -18,7 +18,7 @@ def username_backend(mock_connection):
         "auth_url": "https://keystone.test:5000/v3",
         "username": "admin",
         "password": "secret",
-        "default_domain": "edugain",
+        "default_domain": "eduGAIN",
     }
     with patch(
         "waldur_site_agent_openstack.openstack_client.openstack.connect",

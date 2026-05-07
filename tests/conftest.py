@@ -36,7 +36,7 @@ def openstack_config() -> OpenStackConfig:
         password="test-secret",
         project_name="admin",
         domain_name="Default",
-        default_domain="edugain",
+        default_domain="eduGAIN",
         default_role="_member_",
         create_users_if_not_exist=True,
         verify_ssl=False,

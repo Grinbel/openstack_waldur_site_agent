@@ -1,6 +1,6 @@
 # Environment variables
 *.md
-!ARCHITECTURE.md
+ARCHITECTURE.md
 *.env
 
 # Python

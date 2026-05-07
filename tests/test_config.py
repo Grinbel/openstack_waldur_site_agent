@@ -22,7 +22,7 @@ class TestFromBackendSettings:
         config = OpenStackConfig.from_backend_settings(settings)
         assert config.auth_url == "https://keystone:5000/v3"
         assert config.project_name == "admin"  # default
-        assert config.default_domain == "edugain"  # default
+        assert config.default_domain == "eduGAIN"  # default
 
     def test_missing_required_field(self):
         """Missing 'password' should raise ValueError."""
