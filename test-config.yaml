@@ -100,12 +100,33 @@ offerings:
         description: "Nombre de machines virtuelles"
 
       # --- Cinder (block storage) : totaux + par type de volume ---
-      gigabytes:                       # ex- "storage2"
+      # Plafond GLOBAL Cinder (somme de tous les types). PAS un type au choix:
+      # Cinder applique ce total EN PLUS des quotas par type. usage + limit=-1
+      # => plafond géré par l'opérateur, illimité, donc seuls les quotas par
+      # type contraignent l'utilisateur (et le défaut Cinder de 1000 Go ne mord pas).
+      gigabytes:
         measured_unit: "GB"
         unit_factor: 1
-        accounting_type: "limit"
-        label: "Stockage total"
-        description: "Stockage bloc total"
+        accounting_type: "usage"       # plafond opérateur, non réglable par l'utilisateur
+        limit: -1                      # -1 = illimité (mettre un nombre pour un vrai budget global)
+        label: "Stockage total (plafond global)"
+        description: "Plafond global tous types confondus (géré par l'opérateur)"
+      # Plafonds GLOBAUX de COMPTE (défaut Cinder = 10 !). Même logique que
+      # gigabytes : illimités côté opérateur, seuls les quotas par type comptent.
+      volumes:
+        measured_unit: "volumes"
+        unit_factor: 1
+        accounting_type: "usage"       # plafond opérateur, non réglable par l'utilisateur
+        limit: -1                      # -1 = illimité (sinon défaut Cinder = 10 volumes)
+        label: "Volumes total (plafond global)"
+        description: "Plafond global du nombre de volumes (géré par l'opérateur)"
+      snapshots:
+        measured_unit: "snapshots"
+        unit_factor: 1
+        accounting_type: "usage"
+        limit: -1                      # -1 = illimité (sinon défaut Cinder = 10 snapshots)
+        label: "Snapshots total (plafond global)"
+        description: "Plafond global du nombre de snapshots (géré par l'opérateur)"
       gigabytes_nvme:                  # ex- "Stockage_chaud"
         measured_unit: "GB"
         unit_factor: 1
