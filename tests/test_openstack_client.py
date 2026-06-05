@@ -12,6 +12,7 @@ from unittest.mock import Mock
 import pytest
 
 from waldur_site_agent_openstack.openstack_client import (
+    QUOTA_SERVICE,
     OpenStackClient,
     OpenStackClientError,
 )
@@ -201,6 +202,30 @@ class TestDeleteAssociation:
         assert mock_connection.identity.unassign_project_role_from_user.call_count == 1
 
 
+# ── Quota Service Table ──────────────────────────────────────────────────
+
+
+class TestQuotaServiceTable:
+    def test_nova_keys(self):
+        assert QUOTA_SERVICE["cores"] == "nova"
+        assert QUOTA_SERVICE["ram"] == "nova"
+        assert QUOTA_SERVICE["instances"] == "nova"
+
+    def test_cinder_total_and_volume_type_keys(self):
+        assert QUOTA_SERVICE["gigabytes"] == "cinder"
+        assert QUOTA_SERVICE["gigabytes_nvme"] == "cinder"
+        assert QUOTA_SERVICE["volumes_standard"] == "cinder"
+
+    def test_swift_key(self):
+        assert QUOTA_SERVICE["storage_cold"] == "swift"
+
+    def test_waldur_only_key(self):
+        assert QUOTA_SERVICE["gpu"] == "none"
+
+    def test_unmapped_key_absent(self):
+        assert "some_unknown" not in QUOTA_SERVICE
+
+
 # ── Quota Operations ─────────────────────────────────────────────────────
 
 
@@ -223,6 +248,39 @@ class TestSetResourceLimits:
         )
         mock_connection.block_storage.update_quota_set.assert_called_once()
 
+    def test_swift_quotas(self, openstack_client, mock_connection):
+        fake_proj = Mock(id="proj-id")
+        mock_connection.identity.find_project.return_value = fake_proj
+
+        openstack_client.set_resource_limits("proj-1", {"storage_cold": 1073741824000})
+        mock_connection.object_store.set_account_metadata.assert_called_once_with(
+            account="proj-id",
+            **{"x-account-meta-quota-bytes": "1073741824000"},
+        )
+
+    def test_mixed_dispatch(self, openstack_client, mock_connection):
+        """Nova + Cinder + Swift in one call dispatches to all three."""
+        fake_proj = Mock(id="proj-id")
+        mock_connection.identity.find_project.return_value = fake_proj
+
+        openstack_client.set_resource_limits(
+            "proj-1",
+            {"cores": 128, "gigabytes_nvme": 500, "storage_cold": 999},
+        )
+        mock_connection.compute.update_quota_set.assert_called_once()
+        mock_connection.block_storage.update_quota_set.assert_called_once()
+        mock_connection.object_store.set_account_metadata.assert_called_once()
+
+    def test_none_service_keys_skipped(self, openstack_client, mock_connection):
+        """Keys with openstack_service=none must not hit any OpenStack API."""
+        fake_proj = Mock(id="proj-id")
+        mock_connection.identity.find_project.return_value = fake_proj
+
+        openstack_client.set_resource_limits("proj-1", {"gpu": 4})
+        mock_connection.compute.update_quota_set.assert_not_called()
+        mock_connection.block_storage.update_quota_set.assert_not_called()
+        mock_connection.object_store.set_account_metadata.assert_not_called()
+
     def test_project_not_found_raises(self, openstack_client, mock_connection):
         mock_connection.identity.find_project.return_value = None
         with pytest.raises(OpenStackClientError, match="not found"):
@@ -238,8 +296,10 @@ class TestGetResourceLimits:
         mock_connection.compute.get_quota_set.return_value = nova_qs
 
         cinder_qs = Mock()
-        # Set cinder per-type attributes
         for attr in [
+            "gigabytes",
+            "volumes",
+            "snapshots",
             "gigabytes_nvme",
             "volumes_nvme",
             "snapshots_nvme",
@@ -250,7 +310,6 @@ class TestGetResourceLimits:
             setattr(cinder_qs, attr, 100)
         mock_connection.block_storage.get_quota_set.return_value = cinder_qs
 
-        # Swift quota fetch will fail silently
         mock_connection.object_store.get_account_metadata.side_effect = Exception(
             "no swift"
         )
@@ -259,6 +318,45 @@ class TestGetResourceLimits:
         assert limits["cores"] == 20
         assert limits["ram"] == 51200
         assert limits["gigabytes_nvme"] == 100
+
+    def test_reads_swift_quota(self, openstack_client, mock_connection):
+        fake_proj = Mock(id="proj-id")
+        mock_connection.identity.find_project.return_value = fake_proj
+        mock_connection.compute.get_quota_set.return_value = Mock(
+            cores=None, ram=None, instances=None
+        )
+        mock_connection.block_storage.get_quota_set.return_value = Mock(
+            **{
+                attr: None
+                for attr in [
+                    "gigabytes",
+                    "volumes",
+                    "snapshots",
+                    "gigabytes_nvme",
+                    "volumes_nvme",
+                    "snapshots_nvme",
+                    "gigabytes_standard",
+                    "volumes_standard",
+                    "snapshots_standard",
+                ]
+            }
+        )
+        mock_connection.object_store.get_account_metadata.return_value = {
+            "x-account-meta-quota-bytes": "1073741824000",
+        }
+
+        limits = openstack_client.get_resource_limits("proj-1")
+        assert limits["storage_cold"] == 1073741824000
+
+    def test_missing_project_returns_empty(self, openstack_client, mock_connection):
+        """An unknown project yields no limits and no quota API calls."""
+        mock_connection.identity.find_project.return_value = None
+
+        limits = openstack_client.get_resource_limits("ghost")
+
+        assert limits == {}
+        mock_connection.compute.get_quota_set.assert_not_called()
+        mock_connection.block_storage.get_quota_set.assert_not_called()
 
 
 # ── User Limits (no-op for OpenStack) ────────────────────────────────────
@@ -286,6 +384,34 @@ class TestGetUsageReport:
         """Regression: get_usage_report must accept timezone kwarg."""
         result = openstack_client.get_usage_report(["proj-1"], timezone="UTC")
         assert result == []
+
+
+# ── CloudKitty Summary ───────────────────────────────────────────────────
+
+
+class TestCloudKittySummary:
+    def test_parses_results(self, openstack_client, mock_connection):
+        mock_connection.rating.get.return_value.json.return_value = {
+            "results": [{"type": "instance", "qty": 5.0}],
+            "total": 1,
+        }
+        rows = openstack_client.get_cloudkitty_summary(
+            "proj-id", "2026-06-01T00:00:00", "2026-06-05T00:00:00"
+        )
+        assert rows == [{"type": "instance", "qty": 5.0}]
+        url = mock_connection.rating.get.call_args.args[0]
+        assert url == "/v2/summary"
+
+    def test_empty_payload(self, openstack_client, mock_connection):
+        mock_connection.rating.get.return_value.json.return_value = {}
+        rows = openstack_client.get_cloudkitty_summary("proj-id", "b", "e")
+        assert rows == []
+
+    def test_custom_api_version_in_path(self, openstack_client, mock_connection):
+        mock_connection.rating.get.return_value.json.return_value = {"results": []}
+        openstack_client.get_cloudkitty_summary("proj-id", "b", "e", api_version="v1")
+        url = mock_connection.rating.get.call_args.args[0]
+        assert url == "/v1/summary"
 
 
 # ── List Resource Users ──────────────────────────────────────────────────

@@ -1,116 +1,155 @@
 """
-Usage metric collection and conversion to Waldur format.
+Usage collection from CloudKitty, converted to Waldur usage-report format.
 
-External services push metrics in their own formats (vcpu/hour, ram/day, etc.).
-This collector normalizes them into the structure Waldur expects::
+Functional decision (2026-06-05): tenant quotas are pushed to OpenStack
+(see openstack_client.py), and usage is pulled back from **CloudKitty** — the
+OpenStack rating service that meters VM/flavor consumption per project. This
+collector turns one CloudKitty ``/summary`` call per project into the structure
+the agent expects::
 
     {
         "<resource_backend_id>": {
-            "TOTAL_ACCOUNT_USAGE": {"cores": 1000, "ram": 2048},
-            "user1": {"cores": 500, "ram": 1024},
+            "TOTAL_ACCOUNT_USAGE": {"cores": 1234.0, "ram": 5678.0},
         }
     }
 
-Design allows future integration with Ceilometer, Prometheus, or any external
-metering service without changing the plugin architecture.
+CloudKitty aggregates per project (tenant), not per Waldur user, so only
+``TOTAL_ACCOUNT_USAGE`` is produced — per-user breakdown is intentionally
+omitted (the agent treats it as optional).
 """
 
-from typing import Any
+import datetime
+from typing import TYPE_CHECKING, Optional
 
 import structlog
 
-logger = structlog.get_logger()
+if TYPE_CHECKING:
+    from waldur_site_agent_openstack.openstack_client import OpenStackClient
 
-# Maps external metric names to Waldur component names.
-# Configurable via backend_settings in a future version.
-METRIC_TO_COMPONENT: dict[str, str] = {
-    "vcpu_hours": "cores",
-    "ram_gb_hours": "ram",
-    "storage_hot_gb_hours": "storage_hot",
-    "storage_medium_gb_hours": "storage_medium",
-    "storage_cold_gb_hours": "storage_cold",
-}
+logger = structlog.get_logger()
 
 TOTAL_KEY = "TOTAL_ACCOUNT_USAGE"
 
+# Default CloudKitty resource 'type' -> Waldur component key.
+# The left-hand keys come from your CloudKitty metrics.yml and MUST be verified
+# against your deployment (e.g. `GET /v2/summary?groupby=type`). Override per
+# offering via backend_settings.cloudkitty_type_to_component.
+DEFAULT_TYPE_TO_COMPONENT: dict[str, str] = {
+    "instance": "cores",
+}
+
+_ISO_FORMAT = "%Y-%m-%dT%H:%M:%S"
+
 
 class UsageCollector:
-    """Collects usage metrics from external sources and converts to Waldur format.
+    """Pulls per-project usage from CloudKitty and converts it for Waldur.
 
     Args:
-        backend_components: Component definitions from backend config, used for
-            unit_factor conversions.
+        client: The OpenStackClient used to query CloudKitty and resolve
+            project names to IDs.
+        backend_components: Offering components (used to know which components
+            exist; values are reported in whatever unit CloudKitty returns).
+        type_to_component: CloudKitty ``type`` -> Waldur component map. Falls
+            back to :data:`DEFAULT_TYPE_TO_COMPONENT` when ``None``.
+        api_version: CloudKitty API version path segment (``"v2"``).
     """
 
-    def __init__(self, backend_components: dict[str, dict]) -> None:
-        self.backend_components = backend_components
+    def __init__(
+        self,
+        client: "OpenStackClient",
+        backend_components: Optional[dict[str, dict]] = None,
+        type_to_component: Optional[dict[str, str]] = None,
+        api_version: str = "v2",
+    ) -> None:
+        self.client = client
+        self.backend_components = backend_components or {}
+        self.type_to_component = type_to_component or dict(DEFAULT_TYPE_TO_COMPONENT)
+        self.api_version = api_version
 
-    def ingest_metrics(self, raw_metrics: list[dict[str, Any]]) -> dict[str, dict]:
-        """Convert external metrics to Waldur usage format.
-
-        Each metric dict must have: ``project``, ``user``, ``metric``, ``value``.
+    def collect(
+        self,
+        resource_backend_ids: list[str],
+        begin: Optional[str] = None,
+        end: Optional[str] = None,
+    ) -> dict[str, dict[str, dict[str, float]]]:
+        """Build the Waldur usage report for the given projects.
 
         Args:
-            raw_metrics: List of metric dicts from external service, e.g.::
-
-                [
-                    {"project": "proj-1", "user": "alice", "metric": "vcpu_hours", "value": 120},
-                    {"project": "proj-1", "user": "alice", "metric": "ram_gb_hours", "value": 48},
-                ]
+            resource_backend_ids: Project names (Waldur resource backend IDs).
+            begin: Period start (ISO 8601). Defaults to the start of the
+                current month (UTC).
+            end: Period end (ISO 8601). Defaults to now (UTC).
 
         Returns:
-            Waldur-format usage report dict keyed by resource_backend_id.
+            ``{backend_id: {"TOTAL_ACCOUNT_USAGE": {component: qty}}}``.
+            Projects that cannot be resolved or queried are skipped.
         """
-        report: dict[str, dict[str, dict[str, int]]] = {}
+        if begin is None or end is None:
+            begin, end = self._current_month_window()
 
-        for entry in raw_metrics:
-            project = entry.get("project")
-            user = entry.get("user")
-            metric_name = entry.get("metric")
-            value = entry.get("value", 0)
-
-            if not project or not metric_name:
+        report: dict[str, dict[str, dict[str, float]]] = {}
+        for backend_id in resource_backend_ids:
+            project = self.client._find_project(backend_id)
+            if project is None:
                 logger.warning(
-                    "usage.metric.skipped", entry=entry, reason="missing_fields"
+                    "usage.project.not_found", resource_backend_id=backend_id
                 )
                 continue
 
-            component = METRIC_TO_COMPONENT.get(metric_name)
-            if component is None:
-                logger.debug("usage.metric.unmapped", metric=metric_name)
+            try:
+                rows = self.client.get_cloudkitty_summary(
+                    project.id, begin, end, api_version=self.api_version
+                )
+            except Exception as exc:
+                logger.warning(
+                    "usage.cloudkitty.query_failed",
+                    resource_backend_id=backend_id,
+                    error=str(exc),
+                )
                 continue
 
-            # Apply unit_factor if available
-            comp_config = self.backend_components.get(component, {})
-            unit_factor = comp_config.get("unit_factor", 1)
-            converted_value = int(value * unit_factor)
+            total = self._rows_to_components(rows, backend_id)
+            report[backend_id] = {TOTAL_KEY: total}
 
-            # Initialize project entry
-            if project not in report:
-                report[project] = {TOTAL_KEY: {}}
-
-            # Add to user bucket
-            if user:
-                if user not in report[project]:
-                    report[project][user] = {}
-                report[project][user][component] = (
-                    report[project][user].get(component, 0) + converted_value
-                )
-
-            # Add to total
-            report[project][TOTAL_KEY][component] = (
-                report[project][TOTAL_KEY].get(component, 0) + converted_value
-            )
-
-        logger.info(
-            "usage.metrics.ingested", projects=len(report), raw_count=len(raw_metrics)
-        )
+        logger.info("usage.report.built", projects=len(report), begin=begin, end=end)
         return report
 
-    def get_latest_report(self) -> dict[str, dict]:
-        """Placeholder: read from local JSON file or webhook endpoint.
+    def _rows_to_components(
+        self, rows: list[dict], resource_backend_id: str
+    ) -> dict[str, float]:
+        """Sum CloudKitty rows into per-component totals.
 
-        Returns:
-            Empty dict until an external source is configured.
+        Each row's ``type`` is mapped to a Waldur component and its ``qty`` is
+        accumulated. Unmapped types are skipped (logged at debug).
         """
-        return {}
+        totals: dict[str, float] = {}
+        for row in rows:
+            rtype = row.get("type") or row.get("res_type")
+            qty = row.get("qty")
+            if rtype is None or qty is None:
+                continue
+            component = self.type_to_component.get(rtype)
+            if component is None:
+                logger.debug(
+                    "usage.type.unmapped",
+                    type=rtype,
+                    resource_backend_id=resource_backend_id,
+                )
+                continue
+            try:
+                totals[component] = totals.get(component, 0.0) + float(qty)
+            except (TypeError, ValueError):
+                logger.warning(
+                    "usage.qty.invalid",
+                    type=rtype,
+                    qty=qty,
+                    resource_backend_id=resource_backend_id,
+                )
+        return totals
+
+    @staticmethod
+    def _current_month_window() -> tuple[str, str]:
+        """Return (month_start, now) as ISO 8601 strings in UTC."""
+        now = datetime.datetime.now(datetime.timezone.utc)
+        start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+        return start.strftime(_ISO_FORMAT), now.strftime(_ISO_FORMAT)

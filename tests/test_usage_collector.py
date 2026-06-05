@@ -1,101 +1,114 @@
 """
-Tests for UsageCollector — metric ingestion and format conversion.
+Tests for UsageCollector — CloudKitty pull + Waldur usage-report conversion.
+
+The collector talks to OpenStack only through a (mocked) OpenStackClient, so
+nothing here touches a real CloudKitty.
 
 Run with: pytest tests/test_usage_collector.py -v
 """
 
+from unittest.mock import Mock
+
 import pytest
 
-from waldur_site_agent_openstack.usage_collector import TOTAL_KEY, UsageCollector
+from waldur_site_agent_openstack.usage_collector import (
+    DEFAULT_TYPE_TO_COMPONENT,
+    TOTAL_KEY,
+    UsageCollector,
+)
 
 
 @pytest.fixture
-def collector():
-    """UsageCollector with test backend_components."""
-    components = {
-        "cores": {"unit_factor": 1},
-        "ram": {"unit_factor": 1024},
-        "storage_hot": {"unit_factor": 1},
-    }
-    return UsageCollector(components)
+def client() -> Mock:
+    """Mock OpenStackClient: resolves any project name to a fixed id."""
+    c = Mock()
+    c._find_project.return_value = Mock(id="proj-id")
+    return c
 
 
-class TestIngestMetrics:
-    def test_basic_ingestion(self, collector):
-        raw = [
-            {
-                "project": "proj-1",
-                "user": "alice",
-                "metric": "vcpu_hours",
-                "value": 100,
-            },
-            {"project": "proj-1", "user": "bob", "metric": "vcpu_hours", "value": 50},
+@pytest.fixture
+def collector(client: Mock) -> UsageCollector:
+    return UsageCollector(
+        client,
+        backend_components={"cores": {}, "ram": {}},
+        type_to_component={"instance": "cores", "cpu": "cores", "memory": "ram"},
+    )
+
+
+class TestCollect:
+    def test_builds_total_account_usage(self, collector, client):
+        client.get_cloudkitty_summary.return_value = [
+            {"type": "cpu", "qty": 10.0},
+            {"type": "memory", "qty": 2048.0},
         ]
-        report = collector.ingest_metrics(raw)
+        report = collector.collect(["proj-1"])
+        assert report["proj-1"][TOTAL_KEY]["cores"] == 10.0
+        assert report["proj-1"][TOTAL_KEY]["ram"] == 2048.0
 
-        assert "proj-1" in report
-        assert report["proj-1"][TOTAL_KEY]["cores"] == 150
-        assert report["proj-1"]["alice"]["cores"] == 100
-        assert report["proj-1"]["bob"]["cores"] == 50
-
-    def test_unit_factor_applied(self, collector):
-        """ram has unit_factor=1024, so value is multiplied."""
-        raw = [
-            {
-                "project": "proj-1",
-                "user": "alice",
-                "metric": "ram_gb_hours",
-                "value": 4,
-            },
+    def test_sums_rows_into_same_component(self, collector, client):
+        client.get_cloudkitty_summary.return_value = [
+            {"type": "instance", "qty": 5},
+            {"type": "cpu", "qty": 3},
         ]
-        report = collector.ingest_metrics(raw)
-        assert report["proj-1"]["alice"]["ram"] == 4096
-        assert report["proj-1"][TOTAL_KEY]["ram"] == 4096
+        report = collector.collect(["proj-1"])
+        assert report["proj-1"][TOTAL_KEY]["cores"] == 8.0
 
-    def test_unknown_metric_skipped(self, collector):
-        raw = [
-            {
-                "project": "proj-1",
-                "user": "alice",
-                "metric": "unknown_metric",
-                "value": 99,
-            },
+    def test_unmapped_type_skipped(self, collector, client):
+        client.get_cloudkitty_summary.return_value = [
+            {"type": "volume.size", "qty": 100},
+            {"type": "cpu", "qty": 4},
         ]
-        report = collector.ingest_metrics(raw)
+        report = collector.collect(["proj-1"])
+        assert report["proj-1"][TOTAL_KEY] == {"cores": 4.0}
+
+    def test_project_not_found_skipped(self, collector, client):
+        client._find_project.return_value = None
+        report = collector.collect(["ghost"])
+        assert report == {}
+        client.get_cloudkitty_summary.assert_not_called()
+
+    def test_cloudkitty_failure_skips_project(self, collector, client):
+        client.get_cloudkitty_summary.side_effect = Exception("boom")
+        report = collector.collect(["proj-1"])
         assert report == {}
 
-    def test_missing_project_skipped(self, collector):
-        raw = [
-            {"user": "alice", "metric": "vcpu_hours", "value": 10},
+    def test_empty_rows_yield_empty_total(self, collector, client):
+        client.get_cloudkitty_summary.return_value = []
+        report = collector.collect(["proj-1"])
+        assert report["proj-1"][TOTAL_KEY] == {}
+
+    def test_invalid_qty_skipped(self, collector, client):
+        client.get_cloudkitty_summary.return_value = [
+            {"type": "cpu", "qty": "not-a-number"},
+            {"type": "cpu", "qty": 2},
         ]
-        report = collector.ingest_metrics(raw)
-        assert report == {}
+        report = collector.collect(["proj-1"])
+        assert report["proj-1"][TOTAL_KEY]["cores"] == 2.0
 
-    def test_multiple_projects(self, collector):
-        raw = [
-            {"project": "proj-1", "user": "alice", "metric": "vcpu_hours", "value": 10},
-            {"project": "proj-2", "user": "bob", "metric": "vcpu_hours", "value": 20},
-        ]
-        report = collector.ingest_metrics(raw)
-        assert len(report) == 2
-        assert report["proj-1"][TOTAL_KEY]["cores"] == 10
-        assert report["proj-2"][TOTAL_KEY]["cores"] == 20
+    def test_res_type_fallback_key(self, collector, client):
+        """CloudKitty v1 summaries use 'res_type' instead of 'type'."""
+        client.get_cloudkitty_summary.return_value = [{"res_type": "cpu", "qty": 7}]
+        report = collector.collect(["proj-1"])
+        assert report["proj-1"][TOTAL_KEY]["cores"] == 7.0
 
-    def test_empty_input(self, collector):
-        assert collector.ingest_metrics([]) == {}
+    def test_explicit_window_forwarded(self, collector, client):
+        client.get_cloudkitty_summary.return_value = []
+        collector.collect(
+            ["proj-1"], begin="2026-06-01T00:00:00", end="2026-06-05T00:00:00"
+        )
+        args = client.get_cloudkitty_summary.call_args.args
+        assert "2026-06-01T00:00:00" in args
+        assert "2026-06-05T00:00:00" in args
 
-    def test_aggregation(self, collector):
-        """Multiple entries for same user+project+metric are summed."""
-        raw = [
-            {"project": "proj-1", "user": "alice", "metric": "vcpu_hours", "value": 10},
-            {"project": "proj-1", "user": "alice", "metric": "vcpu_hours", "value": 20},
-        ]
-        report = collector.ingest_metrics(raw)
-        assert report["proj-1"]["alice"]["cores"] == 30
-        assert report["proj-1"][TOTAL_KEY]["cores"] == 30
+    def test_default_window_is_month_to_now(self, collector, client):
+        client.get_cloudkitty_summary.return_value = []
+        collector.collect(["proj-1"])
+        project_id, begin, end = client.get_cloudkitty_summary.call_args.args[:3]
+        assert begin.endswith("-01T00:00:00")  # first of the month
+        assert begin < end
 
 
-class TestGetLatestReport:
-    def test_returns_empty(self, collector):
-        """Placeholder: returns empty until external source is configured."""
-        assert collector.get_latest_report() == {}
+class TestDefaults:
+    def test_default_mapping_when_none(self, client):
+        coll = UsageCollector(client, {})
+        assert coll.type_to_component == DEFAULT_TYPE_TO_COMPONENT

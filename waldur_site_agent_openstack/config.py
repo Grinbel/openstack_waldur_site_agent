@@ -66,6 +66,14 @@ class OpenStackConfig:
     # Soft-delete: if False, delete_resource decommissions instead of destroying
     hard_delete: bool = False
 
+    # Usage reporting via CloudKitty (the OpenStack 'rating' service).
+    # When enabled, _get_usage_report pulls per-project usage from CloudKitty.
+    reporting_enabled: bool = False
+    cloudkitty_api_version: str = "v2"
+    # Maps a CloudKitty resource 'type' (from your metrics.yml) to a Waldur
+    # component key. None falls back to UsageCollector.DEFAULT_TYPE_TO_COMPONENT.
+    cloudkitty_type_to_component: Optional[dict[str, str]] = None
+
     # Retry settings
     max_retry_attempts: int = 2
     retry_delay_seconds: int = 5
@@ -190,4 +198,6 @@ class OpenStackConfig:
             "sync_user_emails": self.sync_user_emails,
             "user_enabled_by_default": self.user_enabled_by_default,
             "hard_delete": self.hard_delete,
+            "reporting_enabled": self.reporting_enabled,
+            "cloudkitty_api_version": self.cloudkitty_api_version,
         }

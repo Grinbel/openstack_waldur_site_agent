@@ -56,10 +56,7 @@ class TestSanitizeUsernameForKeystone:
         )
 
     def test_strips_whitespace(self):
-        assert (
-            sanitize_username_for_keystone("  alice@test.org  ")
-            == "alice@test.org"
-        )
+        assert sanitize_username_for_keystone("  alice@test.org  ") == "alice@test.org"
 
     def test_drops_disallowed_chars(self):
         assert (

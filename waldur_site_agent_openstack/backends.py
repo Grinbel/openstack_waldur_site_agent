@@ -17,9 +17,9 @@ from waldur_site_agent.backend.backends import (
 from waldur_site_agent.backend.exceptions import BackendError
 
 from waldur_site_agent_openstack.config import OpenStackConfig
-from waldur_site_agent_openstack.openstack_client import OpenStackClient
+from waldur_site_agent_openstack.openstack_client import QUOTA_SERVICE, OpenStackClient
+from waldur_site_agent_openstack.usage_collector import UsageCollector
 from waldur_site_agent_openstack.utils import (
-    sanitize_for_openstack,
     sanitize_username_for_keystone,
 )
 
@@ -60,6 +60,19 @@ class OpenStackBackend(BaseBackend):
             self.config.validate()
             self.client = OpenStackClient(self.config)
             self.backend_type = "openstack"
+            self._validate_component_mapping()
+
+            # Usage reporting (CloudKitty) — only built when enabled in config.
+            self.usage_collector: Optional[UsageCollector] = (
+                UsageCollector(
+                    self.client,
+                    backend_components,
+                    type_to_component=self.config.cloudkitty_type_to_component,
+                    api_version=self.config.cloudkitty_api_version,
+                )
+                if self.config.reporting_enabled
+                else None
+            )
 
             logger.info(
                 "plugin.backend.initialized",
@@ -73,6 +86,33 @@ class OpenStackBackend(BaseBackend):
 
         except Exception as e:
             raise BackendError(f"Failed to initialize OpenStack backend: {e}") from e
+
+    def _validate_component_mapping(self) -> None:
+        """Warn about configured components that have no OpenStack quota mapping.
+
+        Every component in ``backend_components`` must be a key in
+        :data:`QUOTA_SERVICE`, otherwise its limit (whether set by a user in
+        the Waldur UI or fixed by the operator in config) cannot be pushed to
+        the tenant. Components mapped to ``"none"`` are Waldur-only by design.
+        """
+        for component in self.backend_components or {}:
+            service = QUOTA_SERVICE.get(component)
+            if service is None:
+                logger.warning(
+                    "plugin.component.unmapped",
+                    component=component,
+                    hint=(
+                        "component key is not in QUOTA_SERVICE; its limit will "
+                        "NOT be enforced on OpenStack — fix the config key or "
+                        "add it to the table"
+                    ),
+                )
+            elif service == "none":
+                logger.debug("plugin.component.waldur_only", component=component)
+            else:
+                logger.debug(
+                    "plugin.component.mapped", component=component, service=service
+                )
 
     # ------------------------------------------------------------------
     # Abstract methods (required by BaseBackend)
@@ -168,17 +208,25 @@ class OpenStackBackend(BaseBackend):
         return list(self.backend_components.keys()) if self.backend_components else []
 
     def _get_usage_report(self, resource_backend_ids: list[str]) -> dict:
-        """Get usage report for resources.
+        """Get usage report for resources from CloudKitty.
 
-        Returns empty for now — see usage_collector.py for the planned design.
+        Returns ``{}`` when reporting is disabled (``reporting_enabled: false``)
+        or if the CloudKitty query fails, so a reporting outage never blocks the
+        rest of the sync.
 
         Args:
-            resource_backend_ids: List of project identifiers.
+            resource_backend_ids: List of project names (resource backend IDs).
 
         Returns:
-            Empty dict.
+            ``{backend_id: {"TOTAL_ACCOUNT_USAGE": {component: qty}}}`` or ``{}``.
         """
-        return {}
+        if self.usage_collector is None:
+            return {}
+        try:
+            return self.usage_collector.collect(resource_backend_ids)
+        except Exception as exc:
+            logger.error("plugin.usage.report_failed", error=str(exc))
+            return {}
 
     def _collect_resource_limits(
         self, waldur_resource: WaldurResource
@@ -211,6 +259,29 @@ class OpenStackBackend(BaseBackend):
                 waldur_limits[component] = data["limit"]
 
         return backend_limits, waldur_limits
+
+    def get_resource_limits(self, resource_backend_id: str) -> dict[str, int]:
+        """Get resource limits converted from backend-native to Waldur units.
+
+        The client returns values in OpenStack-native units (e.g. RAM in MB).
+        The agent's ``sync_waldur_resource_limits`` pushes this dict directly
+        to Waldur, so values must be in Waldur units (e.g. RAM in GB).
+
+        Args:
+            resource_backend_id: Project name.
+
+        Returns:
+            Limits dict in Waldur units.
+        """
+        raw_limits = self.client.get_resource_limits(resource_backend_id)
+        converted: dict[str, int] = {}
+        for key, value in raw_limits.items():
+            # Only sync back components this offering actually defines.
+            if key not in self.backend_components:
+                continue
+            unit_factor = self.backend_components[key].get("unit_factor", 1)
+            converted[key] = int(value / unit_factor) if unit_factor else value
+        return converted
 
     def downscale_resource(self, resource_backend_id: str) -> bool:
         """Downscale resource by disabling the project.
@@ -290,7 +361,9 @@ class OpenStackBackend(BaseBackend):
             **kwargs: Additional parameters.
         """
         resource_backend_id = waldur_resource.backend_id
-        waldur_resource_uuid = str(waldur_resource.uuid) if waldur_resource.uuid else None
+        waldur_resource_uuid = (
+            str(waldur_resource.uuid) if waldur_resource.uuid else None
+        )
         if not resource_backend_id or not resource_backend_id.strip():
             logger.warning(
                 "plugin.resource.delete_skipped",
