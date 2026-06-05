@@ -67,7 +67,8 @@ class OpenStackBackend(BaseBackend):
                 UsageCollector(
                     self.client,
                     backend_components,
-                    type_to_component=self.config.cloudkitty_type_to_component,
+                    flavor_groupby=self.config.cloudkitty_flavor_groupby,
+                    memory_divisor=self.config.cloudkitty_memory_divisor,
                     api_version=self.config.cloudkitty_api_version,
                 )
                 if self.config.reporting_enabled

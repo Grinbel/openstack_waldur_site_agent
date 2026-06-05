@@ -1,21 +1,18 @@
 """
-Usage collection from CloudKitty, converted to Waldur usage-report format.
+Usage collection from CloudKitty (flavor-based), converted to Waldur format.
 
-Functional decision (2026-06-05): tenant quotas are pushed to OpenStack
-(see openstack_client.py), and usage is pulled back from **CloudKitty** — the
-OpenStack rating service that meters VM/flavor consumption per project. This
-collector turns one CloudKitty ``/summary`` call per project into the structure
-the agent expects::
+CloudKitty is configured to meter VM usage **per flavor**. For each project we
+ask CloudKitty for usage grouped by flavor, expand every flavor into its compute
+specs (vCPUs and memory), and sum across all flavors — weighted by the usage
+quantity CloudKitty reports for each. The totals are reported to Waldur as
+``cores`` and ``ram`` (memory converted MB -> GB here, in this module)::
 
-    {
-        "<resource_backend_id>": {
-            "TOTAL_ACCOUNT_USAGE": {"cores": 1234.0, "ram": 5678.0},
-        }
-    }
+    {"<resource_backend_id>": {"TOTAL_ACCOUNT_USAGE": {"cores": ..., "ram": ...}}}
 
-CloudKitty aggregates per project (tenant), not per Waldur user, so only
-``TOTAL_ACCOUNT_USAGE`` is produced — per-user breakdown is intentionally
-omitted (the agent treats it as optional).
+Flavor specs are taken from the CloudKitty row itself when it carries
+``vcpus``/``memory`` (i.e. they are part of the groupby); otherwise they are
+resolved from Nova by flavor id/name (cached per run). Only the per-project
+TOTAL is produced — CloudKitty aggregates per tenant, not per Waldur user.
 """
 
 import datetime
@@ -30,27 +27,27 @@ logger = structlog.get_logger()
 
 TOTAL_KEY = "TOTAL_ACCOUNT_USAGE"
 
-# Default CloudKitty resource 'type' -> Waldur component key.
-# The left-hand keys come from your CloudKitty metrics.yml and MUST be verified
-# against your deployment (e.g. `GET /v2/summary?groupby=type`). Override per
-# offering via backend_settings.cloudkitty_type_to_component.
-DEFAULT_TYPE_TO_COMPONENT: dict[str, str] = {
-    "instance": "cores",
-}
+# Waldur components the flavor expansion feeds.
+CORES_COMPONENT = "cores"
+RAM_COMPONENT = "ram"
+
+# CloudKitty groupby field(s) used to identify the flavor when none configured.
+DEFAULT_FLAVOR_GROUPBY = ["flavor_id"]
 
 _ISO_FORMAT = "%Y-%m-%dT%H:%M:%S"
 
 
 class UsageCollector:
-    """Pulls per-project usage from CloudKitty and converts it for Waldur.
+    """Pulls per-project flavor usage from CloudKitty and converts it for Waldur.
 
     Args:
-        client: The OpenStackClient used to query CloudKitty and resolve
-            project names to IDs.
-        backend_components: Offering components (used to know which components
-            exist; values are reported in whatever unit CloudKitty returns).
-        type_to_component: CloudKitty ``type`` -> Waldur component map. Falls
-            back to :data:`DEFAULT_TYPE_TO_COMPONENT` when ``None``.
+        client: OpenStackClient used to query CloudKitty, resolve project names
+            to IDs, and look up flavor specs from Nova.
+        backend_components: Offering components (kept for reference / wiring).
+        flavor_groupby: CloudKitty groupby field(s) identifying the flavor.
+            Falls back to :data:`DEFAULT_FLAVOR_GROUPBY`.
+        memory_divisor: CloudKitty memory unit (MB) per Waldur RAM unit (GB);
+            reported RAM = summed_memory / memory_divisor (1024 = MB -> GB).
         api_version: CloudKitty API version path segment (``"v2"``).
     """
 
@@ -58,12 +55,16 @@ class UsageCollector:
         self,
         client: "OpenStackClient",
         backend_components: Optional[dict[str, dict]] = None,
-        type_to_component: Optional[dict[str, str]] = None,
+        flavor_groupby: Optional[list[str]] = None,
+        memory_divisor: float = 1024.0,
         api_version: str = "v2",
     ) -> None:
         self.client = client
         self.backend_components = backend_components or {}
-        self.type_to_component = type_to_component or dict(DEFAULT_TYPE_TO_COMPONENT)
+        self.flavor_groupby = (
+            list(flavor_groupby) if flavor_groupby else list(DEFAULT_FLAVOR_GROUPBY)
+        )
+        self.memory_divisor = memory_divisor or 1024.0
         self.api_version = api_version
 
     def collect(
@@ -81,7 +82,7 @@ class UsageCollector:
             end: Period end (ISO 8601). Defaults to now (UTC).
 
         Returns:
-            ``{backend_id: {"TOTAL_ACCOUNT_USAGE": {component: qty}}}``.
+            ``{backend_id: {"TOTAL_ACCOUNT_USAGE": {"cores": .., "ram": ..}}}``.
             Projects that cannot be resolved or queried are skipped.
         """
         if begin is None or end is None:
@@ -98,7 +99,11 @@ class UsageCollector:
 
             try:
                 rows = self.client.get_cloudkitty_summary(
-                    project.id, begin, end, api_version=self.api_version
+                    project.id,
+                    begin,
+                    end,
+                    groupby=tuple(self.flavor_groupby),
+                    api_version=self.api_version,
                 )
             except Exception as exc:
                 logger.warning(
@@ -108,44 +113,102 @@ class UsageCollector:
                 )
                 continue
 
-            total = self._rows_to_components(rows, backend_id)
-            report[backend_id] = {TOTAL_KEY: total}
+            report[backend_id] = {TOTAL_KEY: self._sum_flavors(rows, backend_id)}
 
         logger.info("usage.report.built", projects=len(report), begin=begin, end=end)
         return report
 
-    def _rows_to_components(
+    def _sum_flavors(
         self, rows: list[dict], resource_backend_id: str
     ) -> dict[str, float]:
-        """Sum CloudKitty rows into per-component totals.
+        """Expand each flavor row into vCPU/RAM and accumulate, weighted by qty.
 
-        Each row's ``type`` is mapped to a Waldur component and its ``qty`` is
-        accumulated. Unmapped types are skipped (logged at debug).
+        ``cores = Σ flavor.vcpus * qty`` and ``ram = Σ flavor.memory * qty``,
+        then RAM is divided by ``memory_divisor`` to reach Waldur units (GB).
         """
-        totals: dict[str, float] = {}
+        total_vcpus = 0.0
+        total_memory = 0.0
+        flavor_cache: dict[str, Optional[tuple[float, float]]] = {}
+
         for row in rows:
-            rtype = row.get("type") or row.get("res_type")
             qty = row.get("qty")
-            if rtype is None or qty is None:
-                continue
-            component = self.type_to_component.get(rtype)
-            if component is None:
-                logger.debug(
-                    "usage.type.unmapped",
-                    type=rtype,
-                    resource_backend_id=resource_backend_id,
-                )
+            if qty is None:
                 continue
             try:
-                totals[component] = totals.get(component, 0.0) + float(qty)
+                qty = float(qty)
             except (TypeError, ValueError):
                 logger.warning(
                     "usage.qty.invalid",
-                    type=rtype,
-                    qty=qty,
+                    qty=row.get("qty"),
                     resource_backend_id=resource_backend_id,
                 )
-        return totals
+                continue
+
+            specs = self._flavor_specs(row, flavor_cache, resource_backend_id)
+            if specs is None:
+                continue
+            vcpus, memory = specs
+            total_vcpus += vcpus * qty
+            total_memory += memory * qty
+
+        total: dict[str, float] = {}
+        if total_vcpus:
+            total[CORES_COMPONENT] = total_vcpus
+        if total_memory:
+            total[RAM_COMPONENT] = total_memory / self.memory_divisor
+        return total
+
+    def _flavor_specs(
+        self,
+        row: dict,
+        cache: dict[str, Optional[tuple[float, float]]],
+        resource_backend_id: str,
+    ) -> Optional[tuple[float, float]]:
+        """Return ``(vcpus, memory)`` for a CloudKitty row.
+
+        Prefers specs carried in the row (when vcpus/memory are part of the
+        groupby), then falls back to a cached Nova flavor lookup.
+        """
+        # 1) Specs present directly in the CloudKitty row.
+        vcpus = row.get("vcpus")
+        memory = row.get("memory")
+        if memory is None:
+            memory = row.get("memory_mb")
+        if vcpus is not None and memory is not None:
+            try:
+                return float(vcpus), float(memory)
+            except (TypeError, ValueError):
+                pass  # fall through to Nova lookup
+
+        # 2) Resolve the flavor reference from Nova.
+        ref = None
+        for key in (*self.flavor_groupby, "flavor_id", "flavor", "flavor_name"):
+            if row.get(key):
+                ref = row[key]
+                break
+        if not ref:
+            logger.warning(
+                "usage.flavor.unidentified",
+                row=row,
+                resource_backend_id=resource_backend_id,
+            )
+            return None
+        if ref in cache:
+            return cache[ref]
+
+        flavor = self.client.get_flavor(ref)
+        if flavor is None:
+            logger.warning(
+                "usage.flavor.not_found",
+                flavor=ref,
+                resource_backend_id=resource_backend_id,
+            )
+            cache[ref] = None
+            return None
+
+        specs = (float(flavor.vcpus), float(flavor.ram))
+        cache[ref] = specs
+        return specs
 
     @staticmethod
     def _current_month_window() -> tuple[str, str]:

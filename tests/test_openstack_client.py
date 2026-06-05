@@ -414,6 +414,20 @@ class TestCloudKittySummary:
         assert url == "/v1/summary"
 
 
+class TestGetFlavor:
+    def test_resolves_by_ref(self, openstack_client, mock_connection):
+        mock_connection.compute.find_flavor.return_value = Mock(vcpus=4, ram=8192)
+        flavor = openstack_client.get_flavor("m1.large")
+        assert flavor.vcpus == 4
+        mock_connection.compute.find_flavor.assert_called_once_with(
+            "m1.large", ignore_missing=True
+        )
+
+    def test_missing_flavor_returns_none(self, openstack_client, mock_connection):
+        mock_connection.compute.find_flavor.return_value = None
+        assert openstack_client.get_flavor("ghost") is None
+
+
 # ── List Resource Users ──────────────────────────────────────────────────
 
 

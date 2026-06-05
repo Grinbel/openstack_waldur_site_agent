@@ -67,12 +67,18 @@ class OpenStackConfig:
     hard_delete: bool = False
 
     # Usage reporting via CloudKitty (the OpenStack 'rating' service).
-    # When enabled, _get_usage_report pulls per-project usage from CloudKitty.
+    # When enabled, _get_usage_report pulls per-project usage from CloudKitty,
+    # grouped by flavor, and expands each flavor into vCPU/RAM totals.
     reporting_enabled: bool = False
     cloudkitty_api_version: str = "v2"
-    # Maps a CloudKitty resource 'type' (from your metrics.yml) to a Waldur
-    # component key. None falls back to UsageCollector.DEFAULT_TYPE_TO_COMPONENT.
-    cloudkitty_type_to_component: Optional[dict[str, str]] = None
+    # CloudKitty groupby field(s) identifying the flavor (e.g. ["flavor_id"]).
+    # If your CloudKitty also exposes vcpus/memory as groupby metadata, list them
+    # (e.g. ["flavor_id", "vcpus", "memory"]) to skip Nova flavor lookups.
+    # None falls back to UsageCollector.DEFAULT_FLAVOR_GROUPBY (["flavor_id"]).
+    cloudkitty_flavor_groupby: Optional[list[str]] = None
+    # CloudKitty memory unit (MB) per Waldur RAM unit (GB): RAM is divided by
+    # this before reporting (1024 = MB -> GB).
+    cloudkitty_memory_divisor: float = 1024.0
 
     # Retry settings
     max_retry_attempts: int = 2

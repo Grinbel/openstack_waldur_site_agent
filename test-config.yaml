@@ -1,0 +1,188 @@
+# ============================================================================
+# Configuration de test pour waldur-site-agent + plugin OpenStack
+# ============================================================================
+# Ce fichier utilise les variables d'environnement définies dans test.env
+# ============================================================================
+
+offerings:
+  - name: "openstack offering"
+    waldur_api_url: "${WALDUR_API_URL}"
+    waldur_api_token: "${WALDUR_API_TOKEN}"
+    waldur_offering_uuid: "${WALDUR_OFFERING_UUID}"
+
+    # Configuration SSL/TLS pour l'API Waldur et WebSocket
+    verify_ssl: ${WALDUR_VERIFY_SSL}
+    websocket_use_tls: true                    # Désactiver TLS pour WebSocket (test)
+
+    # ========================================================================
+    # BACKEND - Configuration du plugin OpenStack
+    # ========================================================================
+    backend_type: "openstack"
+
+    backend_settings:
+      # Keystone authentication
+      auth_url: "${OPENSTACK_AUTH_URL}"
+      username: "${OPENSTACK_USERNAME}"
+      password: "${OPENSTACK_PASSWORD}"
+      project_name: "${OPENSTACK_PROJECT_NAME}"
+      user_domain_name: "${OPENSTACK_USER_DOMAIN_NAME}"
+      project_domain_name: "${OPENSTACK_PROJECT_DOMAIN_NAME}"
+
+
+      # default domaine for project user creation
+      default_domain: "$OPENSTACK_DEFAULT_DOMAIN"
+      # Plugin behavior
+      default_role: "${OPENSTACK_DEFAULT_ROLE}"
+      create_users_if_not_exist: ${OPENSTACK_CREATE_USERS}
+      sync_user_emails: ${OPENSTACK_SYNC_EMAILS}
+      verify_ssl: ${OPENSTACK_VERIFY_SSL}
+
+      # ----- Usage reporting via CloudKitty (service 'rating') -----
+      reporting_enabled: true
+      cloudkitty_api_version: "v2"
+      # CloudKitty agrège l'usage PAR FLAVOR. Le plugin développe chaque flavor
+      # en vCPU/mémoire et somme (pondéré par la quantité d'usage) -> "cores" et "ram".
+      # Champ(s) groupby identifiant le flavor (selon votre metrics.yml).
+      # Si CloudKitty expose aussi vcpus/memory en groupby, les lister ici pour
+      # éviter les lookups Nova : ["flavor_id", "vcpus", "memory"].
+      cloudkitty_flavor_groupby: ["flavor_id"]
+      # Unité mémoire CloudKitty (Mo) par unité RAM Waldur (Go) : 1024 = Mo -> Go
+      cloudkitty_memory_divisor: 1024
+
+      # Extra settings for testing
+      #default_account: "root" # Default parent account name in SLURM cluster
+      # for new ones
+      customer_prefix: "crd_" # Prefix for customer's accounts.
+      project_prefix: "crd_" # Prefix for project's accounts.
+      
+      #allocation_prefix: "crd_" # Prefix used for allocation's accounts.
+      # created by the agent.
+      #qos_downscaled: "limited" # The QoS set to an account after downscaling
+      #qos_paused: "paused" # The QoS set to an account after pausing
+      #qos_default: "normal" # The default QoS for account in the SLURM cluster
+      #enable_user_homedir_account_creation: true # Whether to create home directories
+
+      
+    # ========================================================================
+    # BACKEND COMPONENTS - Définition des ressources (quotas)
+    # IMPORTANT : chaque clé DOIT exister dans la table QUOTA_SERVICE
+    # (openstack_client.py) qui mappe le composant vers son service OpenStack
+    # (nova / cinder / swift / none). Une clé absente de la table est ignorée
+    # au démarrage (log "plugin.component.unmapped") et son quota n'est PAS
+    # appliqué sur le tenant. La clé devient aussi OfferingComponent.type_.
+    #
+    # accounting_type :
+    #   "usage" -> quota fixe depuis 'limit', l'utilisateur paie l'usage
+    #   "limit" -> l'utilisateur choisit le quota dans Waldur, synchronisé
+    # unit_factor : valeur Waldur * unit_factor = valeur native OpenStack
+    # ========================================================================
+    backend_components:
+      # --- Nova (compute) ---
+      cores:                           # ex- "vCPU"
+        measured_unit: "cores"
+        unit_factor: 1
+        accounting_type: "usage"
+        limit: 128
+        label: "vCPU"
+        description: "Cœurs de calcul virtuels"
+      ram:                             # ex- "RAM" / "ram2"
+        measured_unit: "GB"
+        unit_factor: 1024              # Waldur Go -> OpenStack Mo
+        accounting_type: "limit"
+        label: "RAM"
+        description: "Mémoire"
+        max_value: 524288
+      instances:
+        measured_unit: "instances"
+        unit_factor: 1
+        accounting_type: "limit"
+        label: "Instances VM"
+        description: "Nombre de machines virtuelles"
+
+      # --- Cinder (block storage) : totaux + par type de volume ---
+      gigabytes:                       # ex- "storage2"
+        measured_unit: "GB"
+        unit_factor: 1
+        accounting_type: "limit"
+        label: "Stockage total"
+        description: "Stockage bloc total"
+      gigabytes_nvme:                  # ex- "Stockage_chaud"
+        measured_unit: "GB"
+        unit_factor: 1
+        accounting_type: "limit"
+        label: "Stockage chaud (NVMe)"
+        description: "Stockage SSD NVMe"
+      volumes_nvme:
+        measured_unit: "volumes"
+        unit_factor: 1
+        accounting_type: "limit"
+        label: "Volumes NVMe"
+        description: "Nombre de volumes NVMe"
+      gigabytes_standard:
+        measured_unit: "GB"
+        unit_factor: 1
+        accounting_type: "limit"
+        label: "Stockage standard"
+        description: "Stockage disque standard"
+      volumes_standard:
+        measured_unit: "volumes"
+        unit_factor: 1
+        accounting_type: "limit"
+        label: "Volumes Standard"
+        description: "Nombre de volumes standard"
+
+      # --- Swift (object storage) ; mappé sur swift dans QUOTA_SERVICE ---
+      storage_cold:                    # ex- "Stockage_froid"
+        measured_unit: "GB"
+        unit_factor: 1073741824        # Go -> octets (natif Swift)
+        accounting_type: "usage"
+        limit: 1000                    # 1 To de quota fixe
+        label: "Stockage froid (Swift)"
+        description: "Stockage objet (Swift / NetApp)"
+
+      # --- GPU (placeholder) ; mappé sur "none" (Waldur uniquement) ---
+      gpu:
+        measured_unit: "GPU"
+        unit_factor: 1
+        accounting_type: "usage"
+        limit: 4
+        label: "GPU"
+        description: "Accélérateurs GPU (placeholder)"
+
+      # NOTE : "Stockage_bande" (stockage sur bande) supprimé — aucune clé
+      # correspondante dans QUOTA_SERVICE. Pour l'activer, ajouter d'abord
+      # une clé (ex. "gigabytes_tape") dans la table puis la déclarer ici.
+
+    # BACKEND ASSIGNMENT - Quelles fonctions le backend gère
+    membership_sync_backend: "openstack"     # Sync users
+    order_processing_backend: "openstack"    # Create/delete resources
+    username_management_backend: "openstack_keystone"
+    reporting_backend: "openstack"           # Reporting d'usage (CloudKitty)
+    # username_management_backend: "openstack"  # Username generation (pas encore)
+
+    # RABBITMQ / STOMP - Pour event-process mode (temps réel)
+    # ========================================================================
+    # Configuration pour tester en mode event-process
+    # Nécessite RabbitMQ accessible depuis le cluster en websocket
+    # IMPORTANT: Les noms de paramètres doivent correspondre au cod
+    stomp_enabled: true
+    stomp_ws_host: "${STOMP_HOST}"              # Nom corrigé: stomp_ws_host
+    stomp_ws_port: ${STOMP_PORT}                # Nom corrigé: stomp_ws_port
+    stomp_ws_path: "/${STOMP_PATH}"               # Nom corrigé: stomp_ws_path (chemin WebSocket)
+
+# ============================================================================
+# NOTES D'UTILISATION
+# ============================================================================
+#
+# MODE 1: membership-sync
+#   - Polling périodique des utilisateurs
+#   - Pas besoin de STOMP
+#   - Commande: waldur_site_agent --mode membership-sync --config-file test-config-final.yaml
+#
+# MODE 2: event-process (temps réel)
+#   - Écoute les événements STOMP en temps réel
+#   - Nécessite RabbitMQ accessible
+#   - Décommenter la section stomp_* ci-dessus
+#   - Commande: waldur_site_agent --mode event-process --config-file ou (-c) test-config-final.yaml
+#
+# ============================================================================

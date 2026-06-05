@@ -184,19 +184,25 @@ class TestUsageReport:
             "default_domain": openstack_config.default_domain,
             "default_role": openstack_config.default_role,
             "reporting_enabled": True,
-            "cloudkitty_type_to_component": {"instance": "cores", "memory": "ram"},
+            "cloudkitty_flavor_groupby": ["flavor_id"],
+            "cloudkitty_memory_divisor": 1024,
         }
         backend_components = {
             "cores": {"accounting_type": "usage", "unit_factor": 1},
             "ram": {"accounting_type": "limit", "unit_factor": 1024},
         }
         mock_connection.identity.find_project.return_value = Mock(id="proj-id")
+        # CloudKitty meters per flavor: 2x f1 + 1x f2.
         mock_connection.rating.get.return_value.json.return_value = {
             "results": [
-                {"type": "instance", "qty": 12.0},
-                {"type": "memory", "qty": 4096.0},
+                {"flavor_id": "f1", "qty": 2.0},
+                {"flavor_id": "f2", "qty": 1.0},
             ],
         }
+        flavors = {"f1": Mock(vcpus=2, ram=4096), "f2": Mock(vcpus=8, ram=16384)}
+        mock_connection.compute.find_flavor.side_effect = (
+            lambda ref, ignore_missing=True: flavors.get(ref)
+        )
 
         with patch(
             "waldur_site_agent_openstack.openstack_client.openstack.connect",
@@ -204,9 +210,9 @@ class TestUsageReport:
         ):
             backend = OpenStackBackend(backend_settings, backend_components)
 
-        report = backend._get_usage_report(["proj-1"])
-        assert report["proj-1"]["TOTAL_ACCOUNT_USAGE"]["cores"] == 12.0
-        assert report["proj-1"]["TOTAL_ACCOUNT_USAGE"]["ram"] == 4096.0
+        total = backend._get_usage_report(["proj-1"])["proj-1"]["TOTAL_ACCOUNT_USAGE"]
+        assert total["cores"] == 12.0  # 2*2 + 8*1
+        assert total["ram"] == 24.0  # (4096*2 + 16384*1) / 1024
 
 
 class TestDeleteResource:

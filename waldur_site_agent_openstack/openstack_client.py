@@ -827,6 +827,21 @@ class OpenStackClient(BaseClient):
         )
         return rows
 
+    @retry_on_exception(max_attempts=3)
+    def get_flavor(self, flavor_ref: str) -> Optional[Any]:
+        """Resolve a Nova flavor by id or name.
+
+        Used by usage reporting to expand a CloudKitty flavor reference into its
+        compute specs (``vcpus``, ``ram`` in MB).
+
+        Args:
+            flavor_ref: Flavor id or name.
+
+        Returns:
+            The Nova flavor resource, or ``None`` if it no longer exists.
+        """
+        return self._conn.compute.find_flavor(flavor_ref, ignore_missing=True)
+
     # ------------------------------------------------------------------
     # Concrete BaseClient method — not applicable to OpenStack
     # ------------------------------------------------------------------
