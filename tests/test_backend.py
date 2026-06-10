@@ -215,6 +215,51 @@ class TestUsageReport:
         assert total["ram"] == 24.0  # (4096*2 + 16384*1) / 1024
 
 
+class TestPostCreateResource:
+    """Description enrichment via the framework's post_create_resource hook."""
+
+    @staticmethod
+    def _waldur_resource(name, description):
+        # 'name' is reserved in Mock(), so set it after construction.
+        wr = Mock(description=description)
+        wr.name = name
+        return wr
+
+    def test_description_prefixed_with_name(self, openstack_backend):
+        openstack_backend.client.set_project_description = Mock()
+        resource = Mock(backend_id="slug-1")
+        wr = self._waldur_resource("tenant2", "My real description")
+
+        openstack_backend.post_create_resource(resource, wr)
+
+        openstack_backend.client.set_project_description.assert_called_once_with(
+            "slug-1", "tenant2 — My real description"
+        )
+
+    def test_description_falls_back_to_name(self, openstack_backend):
+        openstack_backend.client.set_project_description = Mock()
+        resource = Mock(backend_id="slug-1")
+        wr = self._waldur_resource("tenant2", "")
+
+        openstack_backend.post_create_resource(resource, wr)
+
+        openstack_backend.client.set_project_description.assert_called_once_with(
+            "slug-1", "tenant2"
+        )
+
+    def test_non_str_description_treated_as_empty(self, openstack_backend):
+        """waldur_resource.description may be UNSET (not a str) → ignore it."""
+        openstack_backend.client.set_project_description = Mock()
+        resource = Mock(backend_id="slug-1")
+        wr = self._waldur_resource("tenant2", object())  # non-str sentinel
+
+        openstack_backend.post_create_resource(resource, wr)
+
+        openstack_backend.client.set_project_description.assert_called_once_with(
+            "slug-1", "tenant2"
+        )
+
+
 class TestDeleteResource:
     def test_soft_delete_default(self, openstack_backend, mock_connection):
         """Default behaviour: decommission (soft-delete), not destroy."""

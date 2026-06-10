@@ -342,6 +342,28 @@ class OpenStackBackend(BaseBackend):
         """No-op — OpenStack has flat structure, no pre-creation needed."""
         pass
 
+    def post_create_resource(
+        self,
+        resource: Any,
+        waldur_resource: WaldurResource,
+        user_context: Optional[dict] = None,
+    ) -> None:
+        """Give the freshly-created tenant a human-readable description.
+
+        The base create flow sets the OpenStack description to the resource
+        *name* only and drops ``waldur_resource.description``. This hook runs
+        right after creation and receives ``waldur_resource`` directly, so we
+        update the description to ``"<name> — <Waldur description>"`` (falling
+        back to just the name). The tenant NAME is left untouched (it stays the
+        backend_id/slug used for all lookups).
+        """
+        raw = waldur_resource.description
+        description_text = raw.strip() if isinstance(raw, str) else ""
+        name = waldur_resource.name or ""
+        description = f"{name} — {description_text}" if description_text else name
+        if description:
+            self.client.set_project_description(resource.backend_id, description)
+
     # ------------------------------------------------------------------
     # Overrides (concrete base methods with OpenStack-specific behavior)
     # ------------------------------------------------------------------

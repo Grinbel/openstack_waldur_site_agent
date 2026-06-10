@@ -414,6 +414,20 @@ class TestCloudKittySummary:
         assert url == "/v1/summary"
 
 
+class TestSetProjectDescription:
+    def test_updates_description(self, openstack_client, mock_connection):
+        mock_connection.identity.find_project.return_value = Mock(id="proj-id")
+        ok = openstack_client.set_project_description("slug-1", "name — desc")
+        assert ok is True
+        mock_connection.identity.update_project.assert_called_once_with(
+            "proj-id", description="name — desc"
+        )
+
+    def test_missing_project_returns_false(self, openstack_client, mock_connection):
+        mock_connection.identity.find_project.return_value = None
+        assert openstack_client.set_project_description("ghost", "x") is False
+
+
 class TestGetFlavor:
     def test_resolves_by_ref(self, openstack_client, mock_connection):
         mock_connection.compute.find_flavor.return_value = Mock(vcpus=4, ram=8192)

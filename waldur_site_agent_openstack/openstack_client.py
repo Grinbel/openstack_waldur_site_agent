@@ -192,6 +192,29 @@ class OpenStackClient(BaseClient):
         )
         return True
 
+    @retry_on_exception(max_attempts=3)
+    def set_project_description(self, name: str, description: str) -> bool:
+        """Update a project's description (name is left unchanged).
+
+        Args:
+            name: Project name (== resource backend ID).
+            description: New description text.
+
+        Returns:
+            True on success, False if the project was not found.
+        """
+        project = self._find_project(name)
+        if project is None:
+            logger.warning(
+                "keystone.project.not_found",
+                resource_backend_id=name,
+                action="set_description",
+            )
+            return False
+        self._conn.identity.update_project(project.id, description=description)
+        logger.info("keystone.project.description_set", resource_backend_id=name)
+        return True
+
     def _tag_project(self, project_id: str, tag: str) -> None:
         """Add a tag to a project."""
         try:
