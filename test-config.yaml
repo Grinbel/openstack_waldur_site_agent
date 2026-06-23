@@ -38,7 +38,7 @@ offerings:
       verify_ssl: ${OPENSTACK_VERIFY_SSL}
 
       # ----- Usage reporting via CloudKitty (service 'rating') -----
-      reporting_enabled: true
+      reporting_enabled: "${ENABLE_REPORTING}"
       cloudkitty_api_version: "v2"
       # CloudKitty agrège l'usage PAR FLAVOR. Le plugin développe chaque flavor
       # en vCPU/mémoire et somme (pondéré par la quantité d'usage) -> "cores" et "ram".

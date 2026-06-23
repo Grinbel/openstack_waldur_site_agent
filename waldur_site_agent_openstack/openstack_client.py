@@ -869,7 +869,7 @@ class OpenStackClient(BaseClient):
     # Concrete BaseClient method — not applicable to OpenStack
     # ------------------------------------------------------------------
 
-    def create_linux_user_homedir(self, username: str, umask: str = "") -> str:
+    def create_linux_user_homedir(self, username: str, uupdatemask: str = "") -> str:
         """Not applicable to OpenStack."""
         raise NotImplementedError(
             "create_linux_user_homedir is not applicable to OpenStack"
