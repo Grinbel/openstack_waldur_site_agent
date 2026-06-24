@@ -241,10 +241,14 @@ class OpenStackClient(BaseClient):
         if project is None:
             return f"Project '{name}' not found"
 
-        # 1. Revoke all member role assignments
+        # 1. Revoke all member role assignments.
+        # Use role_assignments(scope_project_id=...) to list EVERY assignment on
+        # the project. role_assignments_filter(project=...) is the *effective*
+        # filter and raises "Either group or user should be specified" without a
+        # user/group — mirror list_resource_users() which already does this.
         try:
             assignments = list(
-                self._conn.identity.role_assignments_filter(project=project.id)
+                self._conn.identity.role_assignments(scope_project_id=project.id)
             )
             for assignment in assignments:
                 user_id = getattr(assignment, "user", {})

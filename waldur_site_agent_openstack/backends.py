@@ -249,6 +249,8 @@ class OpenStackBackend(BaseBackend):
         for component, data in self.backend_components.items():
             unit_factor = data.get("unit_factor", 1)
             if data.get("accounting_type") == "limit" and component in resource_limits:
+                # LIMIT components: value chosen by the user in the Waldur order.
+                # Reported to BOTH OpenStack (enforce) and Waldur (resource.limits).
                 backend_limits[component] = int(
                     resource_limits[component] * unit_factor
                 )
@@ -256,8 +258,17 @@ class OpenStackBackend(BaseBackend):
             elif (
                 data.get("accounting_type") == "usage" and data.get("limit") is not None
             ):
+                # USAGE components: an operator-fixed ceiling. Pushed to OpenStack
+                # ONLY — deliberately NOT added to waldur_limits.
+                #
+                # Waldur's offering.get_limit_components() excludes non-LIMIT
+                # components, so a usage key landing in resource.limits makes
+                # format_limits_list() raise KeyError -> HTTP 500 on
+                # set_state_done, leaving the order "erred" (see quotas.md,
+                # 2026-06-23 incident). Usage-based BILLING is unused for now;
+                # this branch only sets OpenStack-side guards such as the global
+                # Cinder ceilings gigabytes/volumes/snapshots = -1.
                 backend_limits[component] = int(data["limit"] * unit_factor)
-                waldur_limits[component] = data["limit"]
 
         return backend_limits, waldur_limits
 
@@ -277,10 +288,16 @@ class OpenStackBackend(BaseBackend):
         raw_limits = self.client.get_resource_limits(resource_backend_id)
         converted: dict[str, int] = {}
         for key, value in raw_limits.items():
-            # Only sync back components this offering actually defines.
-            if key not in self.backend_components:
+            # Only sync back components this offering actually defines...
+            component = self.backend_components.get(key)
+            if component is None:
                 continue
-            unit_factor = self.backend_components[key].get("unit_factor", 1)
+            # ...and only LIMIT-type ones. Usage components (operator ceilings)
+            # must never enter Waldur's resource.limits, or format_limits_list()
+            # raises KeyError -> 500 on set_state_done (quotas.md, 2026-06-23).
+            if component.get("accounting_type") != "limit":
+                continue
+            unit_factor = component.get("unit_factor", 1)
             converted[key] = int(value / unit_factor) if unit_factor else value
         return converted
 

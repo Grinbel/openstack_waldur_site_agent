@@ -76,7 +76,7 @@ class TestDeleteResource:
         fake_proj = Mock(id="proj-id", name="proj-1", attachments=[])
         fake_proj.is_enabled = True
         mock_connection.identity.find_project.return_value = fake_proj
-        mock_connection.identity.role_assignments_filter.return_value = []
+        mock_connection.identity.role_assignments.return_value = []
         mock_connection.compute.servers.return_value = []
         mock_connection.block_storage.volumes.return_value = []
 
@@ -476,7 +476,7 @@ class TestDecommission:
         """Decommissioned projects should be disabled and tagged."""
         fake_proj = Mock(id="proj-id", name="proj-1")
         mock_connection.identity.find_project.return_value = fake_proj
-        mock_connection.identity.role_assignments_filter.return_value = []
+        mock_connection.identity.role_assignments.return_value = []
         mock_connection.compute.servers.return_value = []
         mock_connection.block_storage.volumes.return_value = []
 
@@ -496,7 +496,7 @@ class TestDecommission:
         """Active VMs should be stopped during decommission."""
         fake_proj = Mock(id="proj-id", name="proj-1")
         mock_connection.identity.find_project.return_value = fake_proj
-        mock_connection.identity.role_assignments_filter.return_value = []
+        mock_connection.identity.role_assignments.return_value = []
         mock_connection.block_storage.volumes.return_value = []
 
         active_vm = Mock(id="vm-1", status="ACTIVE")
@@ -507,3 +507,31 @@ class TestDecommission:
 
         # Only the active VM should be stopped
         mock_connection.compute.stop_server.assert_called_once_with("vm-1")
+
+    def test_revokes_role_assignments(self, openstack_client, mock_connection):
+        """Every role assignment on the project must be revoked.
+
+        Regression: decommission used role_assignments_filter(project=...) which
+        raises "Either group or user should be specified" — now it lists all
+        assignments via role_assignments(scope_project_id=...).
+        """
+        fake_proj = Mock(id="proj-id", name="proj-1")
+        mock_connection.identity.find_project.return_value = fake_proj
+        mock_connection.identity.role_assignments.return_value = [
+            Mock(user={"id": "u1"}, role={"id": "r1"}),
+            Mock(user={"id": "u2"}, role={"id": "r2"}),
+        ]
+        mock_connection.compute.servers.return_value = []
+        mock_connection.block_storage.volumes.return_value = []
+
+        openstack_client._decommission_project("proj-1")
+
+        mock_connection.identity.role_assignments.assert_called_once_with(
+            scope_project_id="proj-id"
+        )
+        assert (
+            mock_connection.identity.unassign_project_role_from_user.call_count == 2
+        )
+        mock_connection.identity.unassign_project_role_from_user.assert_any_call(
+            "proj-id", "u1", "r1"
+        )

@@ -72,19 +72,26 @@ offerings:
     # appliqué sur le tenant. La clé devient aussi OfferingComponent.type_.
     #
     # accounting_type :
-    #   "usage" -> quota fixe depuis 'limit', l'utilisateur paie l'usage
-    #   "limit" -> l'utilisateur choisit le quota dans Waldur, synchronisé
+    #   "limit" -> l'utilisateur choisit le quota dans Waldur ; il est FACTURÉ
+    #              sur cette limite et synchronisé vers OpenStack. MODE UTILISÉ
+    #              ICI (facturation sur les ressources achetées).
+    #   "usage" -> NE PLUS UTILISER POUR FACTURER. Réservé aux plafonds que
+    #              l'opérateur impose côté OpenStack SANS les exposer à Waldur
+    #              (cf. les 3 globaux Cinder ci-dessous). Depuis le correctif
+    #              2026-06-23, un composant "usage" est poussé sur OpenStack mais
+    #              n'est JAMAIS renvoyé dans resource.limits côté Waldur — sinon
+    #              format_limits_list() lève KeyError -> 500 sur set_state_done.
     # unit_factor : valeur Waldur * unit_factor = valeur native OpenStack
     # ========================================================================
     backend_components:
-      # --- Nova (compute) ---
+      # --- Nova (compute) — "limit" (achetés par l'utilisateur) ---
       cores:                           # ex- "vCPU"
         measured_unit: "cores"
         unit_factor: 1
-        accounting_type: "usage"
-        limit: 128
+        accounting_type: "limit"
         label: "vCPU"
         description: "Cœurs de calcul virtuels"
+        max_value: 256
       ram:                             # ex- "RAM" / "ram2"
         measured_unit: "GB"
         unit_factor: 1024              # Waldur Go -> OpenStack Mo
@@ -99,34 +106,7 @@ offerings:
         label: "Instances VM"
         description: "Nombre de machines virtuelles"
 
-      # --- Cinder (block storage) : totaux + par type de volume ---
-      # Plafond GLOBAL Cinder (somme de tous les types). PAS un type au choix:
-      # Cinder applique ce total EN PLUS des quotas par type. usage + limit=-1
-      # => plafond géré par l'opérateur, illimité, donc seuls les quotas par
-      # type contraignent l'utilisateur (et le défaut Cinder de 1000 Go ne mord pas).
-      gigabytes:
-        measured_unit: "GB"
-        unit_factor: 1
-        accounting_type: "usage"       # plafond opérateur, non réglable par l'utilisateur
-        limit: -1                      # -1 = illimité (mettre un nombre pour un vrai budget global)
-        label: "Stockage total (plafond global)"
-        description: "Plafond global tous types confondus (géré par l'opérateur)"
-      # Plafonds GLOBAUX de COMPTE (défaut Cinder = 10 !). Même logique que
-      # gigabytes : illimités côté opérateur, seuls les quotas par type comptent.
-      volumes:
-        measured_unit: "volumes"
-        unit_factor: 1
-        accounting_type: "usage"       # plafond opérateur, non réglable par l'utilisateur
-        limit: -1                      # -1 = illimité (sinon défaut Cinder = 10 volumes)
-        label: "Volumes total (plafond global)"
-        description: "Plafond global du nombre de volumes (géré par l'opérateur)"
-      snapshots:
-        measured_unit: "snapshots"
-        unit_factor: 1
-        accounting_type: "usage"
-        limit: -1                      # -1 = illimité (sinon défaut Cinder = 10 snapshots)
-        label: "Snapshots total (plafond global)"
-        description: "Plafond global du nombre de snapshots (géré par l'opérateur)"
+      # --- Cinder (block storage) PAR TYPE — "limit" (achetés) ---
       gigabytes_nvme:                  # ex- "Stockage_chaud"
         measured_unit: "GB"
         unit_factor: 1
@@ -152,27 +132,59 @@ offerings:
         label: "Volumes Standard"
         description: "Nombre de volumes standard"
 
-      # --- Swift (object storage) ; mappé sur swift dans QUOTA_SERVICE ---
-      storage_cold:                    # ex- "Stockage_froid"
+      # --- Cinder : plafonds GLOBAUX (somme de tous les types) ---
+      # Gardés en "usage" À DESSEIN : garde-fous OPÉRATEUR poussés sur OpenStack
+      # mais JAMAIS facturés ni exposés à Waldur (cf. correctif 2026-06-23).
+      # On NE peut PAS les passer en "limit" : sinon le défaut global Cinder
+      # (10 volumes / 1000 Go par projet) plafonnerait la SOMME des quotas par
+      # type achetés ci-dessus. limit=-1 => illimité au global, donc seuls les
+      # quotas par type contraignent réellement l'utilisateur.
+      gigabytes:
         measured_unit: "GB"
-        unit_factor: 1073741824        # Go -> octets (natif Swift)
-        accounting_type: "usage"
-        limit: 1000                    # 1 To de quota fixe
-        label: "Stockage froid (Swift)"
-        description: "Stockage objet (Swift / NetApp)"
-
-      # --- GPU (placeholder) ; mappé sur "none" (Waldur uniquement) ---
-      gpu:
-        measured_unit: "GPU"
         unit_factor: 1
-        accounting_type: "usage"
-        limit: 4
-        label: "GPU"
-        description: "Accélérateurs GPU (placeholder)"
+        accounting_type: "usage"       # plafond opérateur OpenStack-only, NON facturé
+        limit: -1                      # -1 = illimité au niveau global
+        label: "Stockage total (plafond global)"
+        description: "Plafond global tous types confondus (géré par l'opérateur)"
+      volumes:
+        measured_unit: "volumes"
+        unit_factor: 1
+        accounting_type: "usage"       # plafond opérateur OpenStack-only, NON facturé
+        limit: -1                      # -1 = illimité (sinon défaut Cinder = 10 volumes)
+        label: "Volumes total (plafond global)"
+        description: "Plafond global du nombre de volumes (géré par l'opérateur)"
+      snapshots:
+        measured_unit: "snapshots"
+        unit_factor: 1
+        accounting_type: "usage"       # plafond opérateur OpenStack-only, NON facturé
+        limit: -1                      # -1 = illimité (sinon défaut Cinder = 10 snapshots)
+        label: "Snapshots total (plafond global)"
+        description: "Plafond global du nombre de snapshots (géré par l'opérateur)"
 
-      # NOTE : "Stockage_bande" (stockage sur bande) supprimé — aucune clé
-      # correspondante dans QUOTA_SERVICE. Pour l'activer, ajouter d'abord
-      # une clé (ex. "gigabytes_tape") dans la table puis la déclarer ici.
+      # --- PARKÉS (à réactiver plus tard) ---
+      # storage_cold (Swift) : ce cloud n'expose PAS de service object-store
+      #   dans le catalogue Keystone -> "swift.quota.set_failed". Le réactiver
+      #   en "limit" quand Swift sera disponible.
+      # storage_cold:
+      #   measured_unit: "GB"
+      #   unit_factor: 1073741824        # Go -> octets (natif Swift)
+      #   accounting_type: "limit"
+      #   label: "Stockage froid (Swift)"
+      #   description: "Stockage objet (Swift / NetApp)"
+      #
+      # gpu : mappé sur "none" dans QUOTA_SERVICE (Waldur-only, aucune cible
+      #   OpenStack). Le réactiver en "limit" pour facturer une ligne GPU côté
+      #   Waldur sans quota OpenStack.
+      # gpu:
+      #   measured_unit: "GPU"
+      #   unit_factor: 1
+      #   accounting_type: "limit"
+      #   label: "GPU"
+      #   description: "Accélérateurs GPU (placeholder)"
+
+      # NOTE : "Stockage_bande" supprimé — aucune clé correspondante dans
+      # QUOTA_SERVICE. Pour l'activer, ajouter d'abord une clé (ex.
+      # "gigabytes_tape") dans la table puis la déclarer ici.
 
     # BACKEND ASSIGNMENT - Quelles fonctions le backend gère
     membership_sync_backend: "openstack"     # Sync users

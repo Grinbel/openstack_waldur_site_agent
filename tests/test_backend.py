@@ -70,34 +70,41 @@ class TestCollectResourceLimits:
         assert backend_limits["gigabytes_nvme"] == 500
 
     def test_usage_accounting_type(self, openstack_backend):
-        """Components with accounting_type='usage' get values from config limit."""
+        """Usage components feed OpenStack (backend_limits) but are NEVER reported
+        to Waldur (waldur_limits) — see quotas.md, 2026-06-23 incident."""
         waldur_resource = Mock()
         waldur_resource.limits.to_dict.return_value = {}
 
         backend_limits, waldur_limits = openstack_backend._collect_resource_limits(
             waldur_resource
         )
-        # cores: usage, limit=128, unit_factor=1
+        # cores: usage, limit=128, unit_factor=1 -> backend only
         assert backend_limits["cores"] == 128
-        assert waldur_limits["cores"] == 128
-        # storage_cold: usage, limit=1000, unit_factor=1073741824
+        assert "cores" not in waldur_limits
+        # storage_cold: usage, limit=1000, unit_factor=1073741824 -> backend only
         assert backend_limits["storage_cold"] == 1000 * 1073741824
-        assert waldur_limits["storage_cold"] == 1000
-        # gpu: usage, limit=4, unit_factor=1
+        assert "storage_cold" not in waldur_limits
+        # gpu: usage, limit=4, unit_factor=1 -> backend only
         assert backend_limits["gpu"] == 4
+        assert "gpu" not in waldur_limits
+        # No usage component may leak into Waldur's resource.limits
+        assert waldur_limits == {}
 
     def test_no_limits(self, openstack_backend):
-        """Resource with no limits still returns usage-based components."""
+        """With no Waldur order limits, usage components still feed OpenStack
+        (backend_limits) but the Waldur limits stay empty."""
         waldur_resource = Mock()
         waldur_resource.limits = None
 
         backend_limits, waldur_limits = openstack_backend._collect_resource_limits(
             waldur_resource
         )
-        # Usage-based components should still appear
+        # Usage-based operator ceilings still reach OpenStack
         assert "cores" in backend_limits
         assert "storage_cold" in backend_limits
         assert "gpu" in backend_limits
+        # ...but never Waldur
+        assert waldur_limits == {}
 
 
 class TestGetResourceLimits:
@@ -117,16 +124,16 @@ class TestGetResourceLimits:
 
         limits = openstack_backend.get_resource_limits("proj-1")
 
-        # cores: unit_factor=1 -> 128
-        assert limits["cores"] == 128
+        # Only LIMIT-type components are synced back to Waldur.
         # ram: unit_factor=1024 -> 65536/1024 = 64
         assert limits["ram"] == 64
         # instances: unit_factor=1 -> 20
         assert limits["instances"] == 20
         # gigabytes_nvme: unit_factor=1 -> 500
         assert limits["gigabytes_nvme"] == 500
-        # storage_cold: unit_factor=1073741824 -> 1073741824000/1073741824 = 1000
-        assert limits["storage_cold"] == 1000
+        # Usage components are excluded (would 500 Waldur's set_state_done).
+        assert "cores" not in limits          # usage in fixture
+        assert "storage_cold" not in limits   # usage in fixture
 
 
 class TestComponentMapping:
@@ -269,7 +276,7 @@ class TestDeleteResource:
         # Mock decommission internals
         fake_proj = Mock(id="proj-id", name="my-project")
         mock_connection.identity.find_project.return_value = fake_proj
-        mock_connection.identity.role_assignments_filter.return_value = []
+        mock_connection.identity.role_assignments.return_value = []
         mock_connection.compute.servers.return_value = []
         mock_connection.block_storage.volumes.return_value = []
 
