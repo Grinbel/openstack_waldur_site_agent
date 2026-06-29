@@ -552,7 +552,6 @@ class OpenStackClient(BaseClient):
             logger.warning(
                 "get_resource_usage.find_project.failed",
                 resource_backend_id=resource_id,
-                error=str(exc),
             )
             return {}
 

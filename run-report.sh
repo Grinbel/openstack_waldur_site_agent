@@ -41,7 +41,7 @@ source "$PLUGIN_DIR/test.env"
 export ENABLE_REPORTING=true
 
 # Cadence du démon report (défaut agent = 30 min). Surchargée par REPORT_PERIOD_MINUTES.
-export WALDUR_SITE_AGENT_REPORT_PERIOD_MINUTES="${REPORT_PERIOD_MINUTES:-30}"
+export WALDUR_SITE_AGENT_REPORT_PERIOD_MINUTES="${REPORT_PERIOD_MINUTES:-3}"
 
 # -- Render la config (envsubst des ${VARS} de test.env) --
 envsubst < "$PLUGIN_DIR/test-config.yaml" > "$PLUGIN_DIR/test-config-final.yaml"
