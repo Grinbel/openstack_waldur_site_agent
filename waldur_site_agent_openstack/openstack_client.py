@@ -531,6 +531,62 @@ class OpenStackClient(BaseClient):
 
         return merged
 
+    @retry_on_exception(max_attempts=3)
+    def get_resource_usage(self, resource_id: str) -> dict[str, int]:
+        """Read point-in-time quota usage (``in_use``) from Nova + Cinder.
+
+        Uses ``get_quota_set(project, usage=True)``: openstacksdk fills the
+        resource's ``.usage`` attribute with a ``{quota_key: in_use}`` dict from
+        the ``/detail`` endpoint. Only keys known to :data:`QUOTA_SERVICE` are
+        kept. Values are in backend-native units (RAM in MB); the backend layer
+        converts to Waldur units.
+
+        Args:
+            resource_id: Project name.
+
+        Returns:
+            Flat dict ``{quota_key: in_use}``. Empty if the project is missing.
+        """
+        project = self._find_project(resource_id)
+        if project is None:
+            logger.warning(
+                "get_resource_usage.find_project.failed",
+                resource_backend_id=resource_id,
+                error=str(exc),
+            )
+            return {}
+
+        merged: dict[str, int] = {}
+
+        try:
+            nova_qs = self._conn.compute.get_quota_set(project.id, usage=True)
+            for key, value in (nova_qs.usage or {}).items():
+                if key in _NOVA_KEYS and value is not None:
+                    merged[key] = value
+        except Exception as exc:
+            logger.warning(
+                "nova.usage.get_failed",
+                resource_backend_id=resource_id,
+                error=str(exc),
+            )
+
+        try:
+            cinder_qs = self._conn.block_storage.get_quota_set(project.id, usage=True)
+            for key, value in (cinder_qs.usage or {}).items():
+                if key in _CINDER_KEYS and value is not None:
+                    merged[key] = value
+        except Exception as exc:
+            logger.warning(
+                "cinder.usage.get_failed",
+                resource_backend_id=resource_id,
+                error=str(exc),
+            )
+
+        logger.debug(
+            "openstack.usage.read", resource_backend_id=resource_id, usage=merged
+        )
+        return merged
+
     def get_resource_user_limits(self, resource_id: str) -> dict[str, dict[str, int]]:
         """Per-user quotas are not supported in OpenStack. Returns empty."""
         return {}

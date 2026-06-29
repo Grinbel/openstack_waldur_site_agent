@@ -468,6 +468,49 @@ class TestListResourceUsers:
         assert openstack_client.list_resource_users("ghost") == []
 
 
+# ── Resource Usage (instant in_use) ──────────────────────────────────────
+
+
+class TestGetResourceUsage:
+    def test_reads_nova_and_cinder_in_use(self, openstack_client, mock_connection):
+        """Keeps only QUOTA_SERVICE keys from Nova+Cinder .usage dicts."""
+        mock_connection.identity.find_project.return_value = Mock(id="proj-id")
+        mock_connection.compute.get_quota_set.return_value = Mock(
+            usage={"cores": 6, "ram": 8192, "instances": 2, "floating_ips": 1}
+        )
+        mock_connection.block_storage.get_quota_set.return_value = Mock(
+            usage={"gigabytes": 100, "volumes": 3, "gigabytes_nvme": 50, "backups": 0}
+        )
+
+        usage = openstack_client.get_resource_usage("proj-1")
+
+        assert usage["cores"] == 6
+        assert usage["ram"] == 8192  # backend-native MB (backend converts later)
+        assert usage["instances"] == 2
+        assert usage["gigabytes"] == 100
+        assert usage["gigabytes_nvme"] == 50
+        assert "floating_ips" not in usage  # not in _NOVA_KEYS
+        assert "backups" not in usage  # not in _CINDER_KEYS
+
+    def test_calls_quota_set_with_usage_true(self, openstack_client, mock_connection):
+        mock_connection.identity.find_project.return_value = Mock(id="proj-id")
+        mock_connection.compute.get_quota_set.return_value = Mock(usage={})
+        mock_connection.block_storage.get_quota_set.return_value = Mock(usage={})
+
+        openstack_client.get_resource_usage("proj-1")
+
+        mock_connection.compute.get_quota_set.assert_called_once_with(
+            "proj-id", usage=True
+        )
+        mock_connection.block_storage.get_quota_set.assert_called_once_with(
+            "proj-id", usage=True
+        )
+
+    def test_missing_project_returns_empty(self, openstack_client, mock_connection):
+        mock_connection.identity.find_project.return_value = None
+        assert openstack_client.get_resource_usage("ghost") == {}
+
+
 # ── Decommission ─────────────────────────────────────────────────────────
 
 

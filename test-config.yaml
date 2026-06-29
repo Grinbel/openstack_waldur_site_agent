@@ -37,8 +37,16 @@ offerings:
       sync_user_emails: ${OPENSTACK_SYNC_EMAILS}
       verify_ssl: ${OPENSTACK_VERIFY_SSL}
 
-      # ----- Usage reporting via CloudKitty (service 'rating') -----
+      # ----- Usage reporting -----
       reporting_enabled: "${ENABLE_REPORTING}"
+      # Source de l'usage quand reporting_enabled=true :
+      #   "nova_cinder" (défaut) -> usage INSTANTANÉ (in_use) lu sur Nova+Cinder
+      #       via get_quota_set(usage=True). Couvre tous les composants limit ->
+      #       alimente le tableau Waldur "aggregate usage and limits" ("X de Y").
+      #   "cloudkitty" -> conso intégrée dans le temps (cores/ram only), via le
+      #       service rating. Parké (réservé à une facturation usage-based).
+      usage_source: "nova_cinder"
+      # --- CloudKitty (utilisé SEULEMENT si usage_source: "cloudkitty") ---
       cloudkitty_api_version: "v2"
       # CloudKitty agrège l'usage PAR FLAVOR. Le plugin développe chaque flavor
       # en vCPU/mémoire et somme (pondéré par la quantité d'usage) -> "cores" et "ram".

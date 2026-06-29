@@ -5,7 +5,7 @@ Implements BaseBackend using openstacksdk via OpenStackClient.
 Two-layer architecture: OpenStackBackend -> OpenStackClient -> openstack.connect().
 """
 
-from typing import Any, Optional
+from typing import Any, Optional, Union
 
 import structlog
 from waldur_api_client.models.offering_user import OfferingUser
@@ -17,6 +17,7 @@ from waldur_site_agent.backend.backends import (
 from waldur_site_agent.backend.exceptions import BackendError
 
 from waldur_site_agent_openstack.config import OpenStackConfig
+from waldur_site_agent_openstack.instant_usage_collector import InstantUsageCollector
 from waldur_site_agent_openstack.openstack_client import QUOTA_SERVICE, OpenStackClient
 from waldur_site_agent_openstack.usage_collector import UsageCollector
 from waldur_site_agent_openstack.utils import (
@@ -62,18 +63,25 @@ class OpenStackBackend(BaseBackend):
             self.backend_type = "openstack"
             self._validate_component_mapping()
 
-            # Usage reporting (CloudKitty) — only built when enabled in config.
-            self.usage_collector: Optional[UsageCollector] = (
-                UsageCollector(
-                    self.client,
-                    backend_components,
-                    flavor_groupby=self.config.cloudkitty_flavor_groupby,
-                    memory_divisor=self.config.cloudkitty_memory_divisor,
-                    api_version=self.config.cloudkitty_api_version,
-                )
-                if self.config.reporting_enabled
-                else None
-            )
+            # Usage reporting — built only when enabled. config.usage_source picks
+            # the source: "nova_cinder" (default, instant in_use from Nova+Cinder)
+            # or "cloudkitty" (time-integrated, parked). Both expose collect().
+            self.usage_collector: Optional[
+                Union[InstantUsageCollector, UsageCollector]
+            ] = None
+            if self.config.reporting_enabled:
+                if self.config.usage_source == "cloudkitty":
+                    self.usage_collector = UsageCollector(
+                        self.client,
+                        backend_components,
+                        flavor_groupby=self.config.cloudkitty_flavor_groupby,
+                        memory_divisor=self.config.cloudkitty_memory_divisor,
+                        api_version=self.config.cloudkitty_api_version,
+                    )
+                else:
+                    self.usage_collector = InstantUsageCollector(
+                        self.client, backend_components
+                    )
 
             logger.info(
                 "plugin.backend.initialized",

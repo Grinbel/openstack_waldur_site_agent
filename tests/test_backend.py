@@ -191,6 +191,7 @@ class TestUsageReport:
             "default_domain": openstack_config.default_domain,
             "default_role": openstack_config.default_role,
             "reporting_enabled": True,
+            "usage_source": "cloudkitty",
             "cloudkitty_flavor_groupby": ["flavor_id"],
             "cloudkitty_memory_divisor": 1024,
         }
@@ -220,6 +221,51 @@ class TestUsageReport:
         total = backend._get_usage_report(["proj-1"])["proj-1"]["TOTAL_ACCOUNT_USAGE"]
         assert total["cores"] == 12.0  # 2*2 + 8*1
         assert total["ram"] == 24.0  # (4096*2 + 16384*1) / 1024
+
+
+class TestUsageSourceSelection:
+    """config.usage_source selects which collector backs _get_usage_report."""
+
+    @staticmethod
+    def _build(mock_connection, **settings_extra):
+        from unittest.mock import patch
+
+        from waldur_site_agent_openstack.backends import OpenStackBackend
+
+        backend_settings = {
+            "auth_url": "https://keystone.test.local:5000/v3",
+            "username": "u",
+            "password": "p",
+            "default_domain": "eduGAIN",
+            "default_role": "_member_",
+            **settings_extra,
+        }
+        components = {"cores": {"accounting_type": "limit", "unit_factor": 1}}
+        with patch(
+            "waldur_site_agent_openstack.openstack_client.openstack.connect",
+            return_value=mock_connection,
+        ):
+            return OpenStackBackend(backend_settings, components)
+
+    def test_default_is_instant(self, mock_connection):
+        from waldur_site_agent_openstack.instant_usage_collector import (
+            InstantUsageCollector,
+        )
+
+        backend = self._build(mock_connection, reporting_enabled=True)
+        assert isinstance(backend.usage_collector, InstantUsageCollector)
+
+    def test_cloudkitty_selected(self, mock_connection):
+        from waldur_site_agent_openstack.usage_collector import UsageCollector
+
+        backend = self._build(
+            mock_connection, reporting_enabled=True, usage_source="cloudkitty"
+        )
+        assert isinstance(backend.usage_collector, UsageCollector)
+
+    def test_disabled_is_none(self, mock_connection):
+        backend = self._build(mock_connection, reporting_enabled=False)
+        assert backend.usage_collector is None
 
 
 class TestPostCreateResource:
