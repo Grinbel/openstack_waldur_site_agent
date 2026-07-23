@@ -5,7 +5,7 @@ Implements BaseBackend using openstacksdk via OpenStackClient.
 Two-layer architecture: OpenStackBackend -> OpenStackClient -> openstack.connect().
 """
 
-from typing import Any, Optional
+from typing import Any, Optional, Union
 
 import structlog
 from waldur_api_client.models.offering_user import OfferingUser
@@ -17,9 +17,10 @@ from waldur_site_agent.backend.backends import (
 from waldur_site_agent.backend.exceptions import BackendError
 
 from waldur_site_agent_openstack.config import OpenStackConfig
-from waldur_site_agent_openstack.openstack_client import OpenStackClient
+from waldur_site_agent_openstack.instant_usage_collector import InstantUsageCollector
+from waldur_site_agent_openstack.openstack_client import QUOTA_SERVICE, OpenStackClient
+from waldur_site_agent_openstack.usage_collector import UsageCollector
 from waldur_site_agent_openstack.utils import (
-    sanitize_for_openstack,
     sanitize_username_for_keystone,
 )
 
@@ -60,6 +61,27 @@ class OpenStackBackend(BaseBackend):
             self.config.validate()
             self.client = OpenStackClient(self.config)
             self.backend_type = "openstack"
+            self._validate_component_mapping()
+
+            # Usage reporting — built only when enabled. config.usage_source picks
+            # the source: "nova_cinder" (default, instant in_use from Nova+Cinder)
+            # or "cloudkitty" (time-integrated, parked). Both expose collect().
+            self.usage_collector: Optional[
+                Union[InstantUsageCollector, UsageCollector]
+            ] = None
+            if self.config.reporting_enabled:
+                if self.config.usage_source == "cloudkitty":
+                    self.usage_collector = UsageCollector(
+                        self.client,
+                        backend_components,
+                        flavor_groupby=self.config.cloudkitty_flavor_groupby,
+                        memory_divisor=self.config.cloudkitty_memory_divisor,
+                        api_version=self.config.cloudkitty_api_version,
+                    )
+                else:
+                    self.usage_collector = InstantUsageCollector(
+                        self.client, backend_components
+                    )
 
             logger.info(
                 "plugin.backend.initialized",
@@ -73,6 +95,33 @@ class OpenStackBackend(BaseBackend):
 
         except Exception as e:
             raise BackendError(f"Failed to initialize OpenStack backend: {e}") from e
+
+    def _validate_component_mapping(self) -> None:
+        """Warn about configured components that have no OpenStack quota mapping.
+
+        Every component in ``backend_components`` must be a key in
+        :data:`QUOTA_SERVICE`, otherwise its limit (whether set by a user in
+        the Waldur UI or fixed by the operator in config) cannot be pushed to
+        the tenant. Components mapped to ``"none"`` are Waldur-only by design.
+        """
+        for component in self.backend_components or {}:
+            service = QUOTA_SERVICE.get(component)
+            if service is None:
+                logger.warning(
+                    "plugin.component.unmapped",
+                    component=component,
+                    hint=(
+                        "component key is not in QUOTA_SERVICE; its limit will "
+                        "NOT be enforced on OpenStack — fix the config key or "
+                        "add it to the table"
+                    ),
+                )
+            elif service == "none":
+                logger.debug("plugin.component.waldur_only", component=component)
+            else:
+                logger.debug(
+                    "plugin.component.mapped", component=component, service=service
+                )
 
     # ------------------------------------------------------------------
     # Abstract methods (required by BaseBackend)
@@ -168,17 +217,25 @@ class OpenStackBackend(BaseBackend):
         return list(self.backend_components.keys()) if self.backend_components else []
 
     def _get_usage_report(self, resource_backend_ids: list[str]) -> dict:
-        """Get usage report for resources.
+        """Get usage report for resources from CloudKitty.
 
-        Returns empty for now — see usage_collector.py for the planned design.
+        Returns ``{}`` when reporting is disabled (``reporting_enabled: false``)
+        or if the CloudKitty query fails, so a reporting outage never blocks the
+        rest of the sync.
 
         Args:
-            resource_backend_ids: List of project identifiers.
+            resource_backend_ids: List of project names (resource backend IDs).
 
         Returns:
-            Empty dict.
+            ``{backend_id: {"TOTAL_ACCOUNT_USAGE": {component: qty}}}`` or ``{}``.
         """
-        return {}
+        if self.usage_collector is None:
+            return {}
+        try:
+            return self.usage_collector.collect(resource_backend_ids)
+        except Exception as exc:
+            logger.error("plugin.usage.report_failed", error=str(exc))
+            return {}
 
     def _collect_resource_limits(
         self, waldur_resource: WaldurResource
@@ -200,6 +257,8 @@ class OpenStackBackend(BaseBackend):
         for component, data in self.backend_components.items():
             unit_factor = data.get("unit_factor", 1)
             if data.get("accounting_type") == "limit" and component in resource_limits:
+                # LIMIT components: value chosen by the user in the Waldur order.
+                # Reported to BOTH OpenStack (enforce) and Waldur (resource.limits).
                 backend_limits[component] = int(
                     resource_limits[component] * unit_factor
                 )
@@ -207,10 +266,48 @@ class OpenStackBackend(BaseBackend):
             elif (
                 data.get("accounting_type") == "usage" and data.get("limit") is not None
             ):
+                # USAGE components: an operator-fixed ceiling. Pushed to OpenStack
+                # ONLY — deliberately NOT added to waldur_limits.
+                #
+                # Waldur's offering.get_limit_components() excludes non-LIMIT
+                # components, so a usage key landing in resource.limits makes
+                # format_limits_list() raise KeyError -> HTTP 500 on
+                # set_state_done, leaving the order "erred" (see quotas.md,
+                # 2026-06-23 incident). Usage-based BILLING is unused for now;
+                # this branch only sets OpenStack-side guards such as the global
+                # Cinder ceilings gigabytes/volumes/snapshots = -1.
                 backend_limits[component] = int(data["limit"] * unit_factor)
-                waldur_limits[component] = data["limit"]
 
         return backend_limits, waldur_limits
+
+    def get_resource_limits(self, resource_backend_id: str) -> dict[str, int]:
+        """Get resource limits converted from backend-native to Waldur units.
+
+        The client returns values in OpenStack-native units (e.g. RAM in MB).
+        The agent's ``sync_waldur_resource_limits`` pushes this dict directly
+        to Waldur, so values must be in Waldur units (e.g. RAM in GB).
+
+        Args:
+            resource_backend_id: Project name.
+
+        Returns:
+            Limits dict in Waldur units.
+        """
+        raw_limits = self.client.get_resource_limits(resource_backend_id)
+        converted: dict[str, int] = {}
+        for key, value in raw_limits.items():
+            # Only sync back components this offering actually defines...
+            component = self.backend_components.get(key)
+            if component is None:
+                continue
+            # ...and only LIMIT-type ones. Usage components (operator ceilings)
+            # must never enter Waldur's resource.limits, or format_limits_list()
+            # raises KeyError -> 500 on set_state_done (quotas.md, 2026-06-23).
+            if component.get("accounting_type") != "limit":
+                continue
+            unit_factor = component.get("unit_factor", 1)
+            converted[key] = int(value / unit_factor) if unit_factor else value
+        return converted
 
     def downscale_resource(self, resource_backend_id: str) -> bool:
         """Downscale resource by disabling the project.
@@ -270,6 +367,28 @@ class OpenStackBackend(BaseBackend):
         """No-op — OpenStack has flat structure, no pre-creation needed."""
         pass
 
+    def post_create_resource(
+        self,
+        resource: Any,
+        waldur_resource: WaldurResource,
+        user_context: Optional[dict] = None,
+    ) -> None:
+        """Give the freshly-created tenant a human-readable description.
+
+        The base create flow sets the OpenStack description to the resource
+        *name* only and drops ``waldur_resource.description``. This hook runs
+        right after creation and receives ``waldur_resource`` directly, so we
+        update the description to ``"<name> — <Waldur description>"`` (falling
+        back to just the name). The tenant NAME is left untouched (it stays the
+        backend_id/slug used for all lookups).
+        """
+        raw = waldur_resource.description
+        description_text = raw.strip() if isinstance(raw, str) else ""
+        name = waldur_resource.name or ""
+        description = f"{name} — {description_text}" if description_text else name
+        if description:
+            self.client.set_project_description(resource.backend_id, description)
+
     # ------------------------------------------------------------------
     # Overrides (concrete base methods with OpenStack-specific behavior)
     # ------------------------------------------------------------------
@@ -290,7 +409,9 @@ class OpenStackBackend(BaseBackend):
             **kwargs: Additional parameters.
         """
         resource_backend_id = waldur_resource.backend_id
-        waldur_resource_uuid = str(waldur_resource.uuid) if waldur_resource.uuid else None
+        waldur_resource_uuid = (
+            str(waldur_resource.uuid) if waldur_resource.uuid else None
+        )
         if not resource_backend_id or not resource_backend_id.strip():
             logger.warning(
                 "plugin.resource.delete_skipped",

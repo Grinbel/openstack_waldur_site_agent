@@ -89,6 +89,9 @@ def openstack_client(
     ``_resolve_domain_id`` and ``_resolve_role_id`` are called during
     __init__ and will use mock_connection's defaults (domain-id-123,
     role-id-456).
+
+    Quota dispatch is driven by the hardcoded ``QUOTA_SERVICE`` table in
+    ``openstack_client``, so the client takes no component config.
     """
     with patch(
         "waldur_site_agent_openstack.openstack_client.openstack.connect",
@@ -120,9 +123,47 @@ def openstack_backend(openstack_config: OpenStackConfig, mock_connection: MagicM
         "default_role": openstack_config.default_role,
     }
     backend_components = {
-        "cores": {"accounting_type": "limit", "unit_factor": 1},
-        "ram": {"accounting_type": "limit", "unit_factor": 1024},
-        "storage_hot": {"accounting_type": "limit", "unit_factor": 1},
+        "cores": {
+            "accounting_type": "usage",
+            "unit_factor": 1,
+            "limit": 128,
+            "measured_unit": "cores",
+            "label": "CPU Cores",
+        },
+        "ram": {
+            "accounting_type": "limit",
+            "unit_factor": 1024,
+            "measured_unit": "GB",
+            "label": "RAM",
+        },
+        "instances": {
+            "accounting_type": "limit",
+            "unit_factor": 1,
+            "measured_unit": "instances",
+            "label": "Instances",
+        },
+        "gigabytes_nvme": {
+            "accounting_type": "limit",
+            "unit_factor": 1,
+            "measured_unit": "GB",
+            "label": "NVMe Storage",
+        },
+        "storage_cold": {
+            "accounting_type": "usage",
+            "unit_factor": 1073741824,
+            "limit": 1000,
+            "measured_unit": "GB",
+            "label": "Cold Storage",
+            "openstack_service": "swift",
+        },
+        "gpu": {
+            "accounting_type": "usage",
+            "unit_factor": 1,
+            "limit": 4,
+            "measured_unit": "GPU",
+            "label": "GPU",
+            "openstack_service": "none",
+        },
     }
 
     with patch(

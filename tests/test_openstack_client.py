@@ -12,6 +12,7 @@ from unittest.mock import Mock
 import pytest
 
 from waldur_site_agent_openstack.openstack_client import (
+    QUOTA_SERVICE,
     OpenStackClient,
     OpenStackClientError,
 )
@@ -75,7 +76,7 @@ class TestDeleteResource:
         fake_proj = Mock(id="proj-id", name="proj-1", attachments=[])
         fake_proj.is_enabled = True
         mock_connection.identity.find_project.return_value = fake_proj
-        mock_connection.identity.role_assignments_filter.return_value = []
+        mock_connection.identity.role_assignments.return_value = []
         mock_connection.compute.servers.return_value = []
         mock_connection.block_storage.volumes.return_value = []
 
@@ -201,6 +202,30 @@ class TestDeleteAssociation:
         assert mock_connection.identity.unassign_project_role_from_user.call_count == 1
 
 
+# ── Quota Service Table ──────────────────────────────────────────────────
+
+
+class TestQuotaServiceTable:
+    def test_nova_keys(self):
+        assert QUOTA_SERVICE["cores"] == "nova"
+        assert QUOTA_SERVICE["ram"] == "nova"
+        assert QUOTA_SERVICE["instances"] == "nova"
+
+    def test_cinder_total_and_volume_type_keys(self):
+        assert QUOTA_SERVICE["gigabytes"] == "cinder"
+        assert QUOTA_SERVICE["gigabytes_nvme"] == "cinder"
+        assert QUOTA_SERVICE["volumes_standard"] == "cinder"
+
+    def test_swift_key(self):
+        assert QUOTA_SERVICE["storage_cold"] == "swift"
+
+    def test_waldur_only_key(self):
+        assert QUOTA_SERVICE["gpu"] == "none"
+
+    def test_unmapped_key_absent(self):
+        assert "some_unknown" not in QUOTA_SERVICE
+
+
 # ── Quota Operations ─────────────────────────────────────────────────────
 
 
@@ -223,6 +248,39 @@ class TestSetResourceLimits:
         )
         mock_connection.block_storage.update_quota_set.assert_called_once()
 
+    def test_swift_quotas(self, openstack_client, mock_connection):
+        fake_proj = Mock(id="proj-id")
+        mock_connection.identity.find_project.return_value = fake_proj
+
+        openstack_client.set_resource_limits("proj-1", {"storage_cold": 1073741824000})
+        mock_connection.object_store.set_account_metadata.assert_called_once_with(
+            account="proj-id",
+            **{"x-account-meta-quota-bytes": "1073741824000"},
+        )
+
+    def test_mixed_dispatch(self, openstack_client, mock_connection):
+        """Nova + Cinder + Swift in one call dispatches to all three."""
+        fake_proj = Mock(id="proj-id")
+        mock_connection.identity.find_project.return_value = fake_proj
+
+        openstack_client.set_resource_limits(
+            "proj-1",
+            {"cores": 128, "gigabytes_nvme": 500, "storage_cold": 999},
+        )
+        mock_connection.compute.update_quota_set.assert_called_once()
+        mock_connection.block_storage.update_quota_set.assert_called_once()
+        mock_connection.object_store.set_account_metadata.assert_called_once()
+
+    def test_none_service_keys_skipped(self, openstack_client, mock_connection):
+        """Keys with openstack_service=none must not hit any OpenStack API."""
+        fake_proj = Mock(id="proj-id")
+        mock_connection.identity.find_project.return_value = fake_proj
+
+        openstack_client.set_resource_limits("proj-1", {"gpu": 4})
+        mock_connection.compute.update_quota_set.assert_not_called()
+        mock_connection.block_storage.update_quota_set.assert_not_called()
+        mock_connection.object_store.set_account_metadata.assert_not_called()
+
     def test_project_not_found_raises(self, openstack_client, mock_connection):
         mock_connection.identity.find_project.return_value = None
         with pytest.raises(OpenStackClientError, match="not found"):
@@ -238,8 +296,10 @@ class TestGetResourceLimits:
         mock_connection.compute.get_quota_set.return_value = nova_qs
 
         cinder_qs = Mock()
-        # Set cinder per-type attributes
         for attr in [
+            "gigabytes",
+            "volumes",
+            "snapshots",
             "gigabytes_nvme",
             "volumes_nvme",
             "snapshots_nvme",
@@ -250,7 +310,6 @@ class TestGetResourceLimits:
             setattr(cinder_qs, attr, 100)
         mock_connection.block_storage.get_quota_set.return_value = cinder_qs
 
-        # Swift quota fetch will fail silently
         mock_connection.object_store.get_account_metadata.side_effect = Exception(
             "no swift"
         )
@@ -259,6 +318,45 @@ class TestGetResourceLimits:
         assert limits["cores"] == 20
         assert limits["ram"] == 51200
         assert limits["gigabytes_nvme"] == 100
+
+    def test_reads_swift_quota(self, openstack_client, mock_connection):
+        fake_proj = Mock(id="proj-id")
+        mock_connection.identity.find_project.return_value = fake_proj
+        mock_connection.compute.get_quota_set.return_value = Mock(
+            cores=None, ram=None, instances=None
+        )
+        mock_connection.block_storage.get_quota_set.return_value = Mock(
+            **{
+                attr: None
+                for attr in [
+                    "gigabytes",
+                    "volumes",
+                    "snapshots",
+                    "gigabytes_nvme",
+                    "volumes_nvme",
+                    "snapshots_nvme",
+                    "gigabytes_standard",
+                    "volumes_standard",
+                    "snapshots_standard",
+                ]
+            }
+        )
+        mock_connection.object_store.get_account_metadata.return_value = {
+            "x-account-meta-quota-bytes": "1073741824000",
+        }
+
+        limits = openstack_client.get_resource_limits("proj-1")
+        assert limits["storage_cold"] == 1073741824000
+
+    def test_missing_project_returns_empty(self, openstack_client, mock_connection):
+        """An unknown project yields no limits and no quota API calls."""
+        mock_connection.identity.find_project.return_value = None
+
+        limits = openstack_client.get_resource_limits("ghost")
+
+        assert limits == {}
+        mock_connection.compute.get_quota_set.assert_not_called()
+        mock_connection.block_storage.get_quota_set.assert_not_called()
 
 
 # ── User Limits (no-op for OpenStack) ────────────────────────────────────
@@ -288,6 +386,62 @@ class TestGetUsageReport:
         assert result == []
 
 
+# ── CloudKitty Summary ───────────────────────────────────────────────────
+
+
+class TestCloudKittySummary:
+    def test_parses_results(self, openstack_client, mock_connection):
+        mock_connection.rating.get.return_value.json.return_value = {
+            "results": [{"type": "instance", "qty": 5.0}],
+            "total": 1,
+        }
+        rows = openstack_client.get_cloudkitty_summary(
+            "proj-id", "2026-06-01T00:00:00", "2026-06-05T00:00:00"
+        )
+        assert rows == [{"type": "instance", "qty": 5.0}]
+        url = mock_connection.rating.get.call_args.args[0]
+        assert url == "/v2/summary"
+
+    def test_empty_payload(self, openstack_client, mock_connection):
+        mock_connection.rating.get.return_value.json.return_value = {}
+        rows = openstack_client.get_cloudkitty_summary("proj-id", "b", "e")
+        assert rows == []
+
+    def test_custom_api_version_in_path(self, openstack_client, mock_connection):
+        mock_connection.rating.get.return_value.json.return_value = {"results": []}
+        openstack_client.get_cloudkitty_summary("proj-id", "b", "e", api_version="v1")
+        url = mock_connection.rating.get.call_args.args[0]
+        assert url == "/v1/summary"
+
+
+class TestSetProjectDescription:
+    def test_updates_description(self, openstack_client, mock_connection):
+        mock_connection.identity.find_project.return_value = Mock(id="proj-id")
+        ok = openstack_client.set_project_description("slug-1", "name — desc")
+        assert ok is True
+        mock_connection.identity.update_project.assert_called_once_with(
+            "proj-id", description="name — desc"
+        )
+
+    def test_missing_project_returns_false(self, openstack_client, mock_connection):
+        mock_connection.identity.find_project.return_value = None
+        assert openstack_client.set_project_description("ghost", "x") is False
+
+
+class TestGetFlavor:
+    def test_resolves_by_ref(self, openstack_client, mock_connection):
+        mock_connection.compute.find_flavor.return_value = Mock(vcpus=4, ram=8192)
+        flavor = openstack_client.get_flavor("m1.large")
+        assert flavor.vcpus == 4
+        mock_connection.compute.find_flavor.assert_called_once_with(
+            "m1.large", ignore_missing=True
+        )
+
+    def test_missing_flavor_returns_none(self, openstack_client, mock_connection):
+        mock_connection.compute.find_flavor.return_value = None
+        assert openstack_client.get_flavor("ghost") is None
+
+
 # ── List Resource Users ──────────────────────────────────────────────────
 
 
@@ -314,6 +468,49 @@ class TestListResourceUsers:
         assert openstack_client.list_resource_users("ghost") == []
 
 
+# ── Resource Usage (instant in_use) ──────────────────────────────────────
+
+
+class TestGetResourceUsage:
+    def test_reads_nova_and_cinder_in_use(self, openstack_client, mock_connection):
+        """Keeps only QUOTA_SERVICE keys from Nova+Cinder .usage dicts."""
+        mock_connection.identity.find_project.return_value = Mock(id="proj-id")
+        mock_connection.compute.get_quota_set.return_value = Mock(
+            usage={"cores": 6, "ram": 8192, "instances": 2, "floating_ips": 1}
+        )
+        mock_connection.block_storage.get_quota_set.return_value = Mock(
+            usage={"gigabytes": 100, "volumes": 3, "gigabytes_nvme": 50, "backups": 0}
+        )
+
+        usage = openstack_client.get_resource_usage("proj-1")
+
+        assert usage["cores"] == 6
+        assert usage["ram"] == 8192  # backend-native MB (backend converts later)
+        assert usage["instances"] == 2
+        assert usage["gigabytes"] == 100
+        assert usage["gigabytes_nvme"] == 50
+        assert "floating_ips" not in usage  # not in _NOVA_KEYS
+        assert "backups" not in usage  # not in _CINDER_KEYS
+
+    def test_calls_quota_set_with_usage_true(self, openstack_client, mock_connection):
+        mock_connection.identity.find_project.return_value = Mock(id="proj-id")
+        mock_connection.compute.get_quota_set.return_value = Mock(usage={})
+        mock_connection.block_storage.get_quota_set.return_value = Mock(usage={})
+
+        openstack_client.get_resource_usage("proj-1")
+
+        mock_connection.compute.get_quota_set.assert_called_once_with(
+            "proj-id", usage=True
+        )
+        mock_connection.block_storage.get_quota_set.assert_called_once_with(
+            "proj-id", usage=True
+        )
+
+    def test_missing_project_returns_empty(self, openstack_client, mock_connection):
+        mock_connection.identity.find_project.return_value = None
+        assert openstack_client.get_resource_usage("ghost") == {}
+
+
 # ── Decommission ─────────────────────────────────────────────────────────
 
 
@@ -322,7 +519,7 @@ class TestDecommission:
         """Decommissioned projects should be disabled and tagged."""
         fake_proj = Mock(id="proj-id", name="proj-1")
         mock_connection.identity.find_project.return_value = fake_proj
-        mock_connection.identity.role_assignments_filter.return_value = []
+        mock_connection.identity.role_assignments.return_value = []
         mock_connection.compute.servers.return_value = []
         mock_connection.block_storage.volumes.return_value = []
 
@@ -342,7 +539,7 @@ class TestDecommission:
         """Active VMs should be stopped during decommission."""
         fake_proj = Mock(id="proj-id", name="proj-1")
         mock_connection.identity.find_project.return_value = fake_proj
-        mock_connection.identity.role_assignments_filter.return_value = []
+        mock_connection.identity.role_assignments.return_value = []
         mock_connection.block_storage.volumes.return_value = []
 
         active_vm = Mock(id="vm-1", status="ACTIVE")
@@ -353,3 +550,31 @@ class TestDecommission:
 
         # Only the active VM should be stopped
         mock_connection.compute.stop_server.assert_called_once_with("vm-1")
+
+    def test_revokes_role_assignments(self, openstack_client, mock_connection):
+        """Every role assignment on the project must be revoked.
+
+        Regression: decommission used role_assignments_filter(project=...) which
+        raises "Either group or user should be specified" — now it lists all
+        assignments via role_assignments(scope_project_id=...).
+        """
+        fake_proj = Mock(id="proj-id", name="proj-1")
+        mock_connection.identity.find_project.return_value = fake_proj
+        mock_connection.identity.role_assignments.return_value = [
+            Mock(user={"id": "u1"}, role={"id": "r1"}),
+            Mock(user={"id": "u2"}, role={"id": "r2"}),
+        ]
+        mock_connection.compute.servers.return_value = []
+        mock_connection.block_storage.volumes.return_value = []
+
+        openstack_client._decommission_project("proj-1")
+
+        mock_connection.identity.role_assignments.assert_called_once_with(
+            scope_project_id="proj-id"
+        )
+        assert (
+            mock_connection.identity.unassign_project_role_from_user.call_count == 2
+        )
+        mock_connection.identity.unassign_project_role_from_user.assert_any_call(
+            "proj-id", "u1", "r1"
+        )

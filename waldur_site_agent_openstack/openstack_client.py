@@ -33,23 +33,45 @@ class OpenStackClientError(BackendError):
 
 
 # ---------------------------------------------------------------------------
-# Quota key sets — used by set_resource_limits / get_resource_limits
+# Quota service mapping
 # ---------------------------------------------------------------------------
-NOVA_QUOTA_KEYS = {"cores", "ram", "instances"}
-CINDER_VOLUME_TYPES = {"nvme", "standard"}
-SWIFT_QUOTA_KEY = "storage_cold"
+# Authoritative, hardcoded map of every supported quota component to the
+# OpenStack service that enforces it. The component name is also the
+# OpenStack-native quota key (verbatim in the Nova/Cinder SDK call), so the
+# config's ``backend_components`` keys MUST be drawn from this table — that is
+# the single contract that makes a Waldur limit land on the tenant.
+#
+#   "nova"   -> compute.update_quota_set / get_quota_set
+#   "cinder" -> block_storage.update_quota_set / get_quota_set
+#   "swift"  -> object_store account quota-bytes metadata
+#   "none"   -> Waldur-only component, never pushed to OpenStack (e.g. GPU)
+#
+# To expose a new quota (or a new Cinder volume type, e.g. "gigabytes_ssd"),
+# add the key here — that is the one place to edit.
+QUOTA_SERVICE: dict[str, str] = {
+    # Nova (compute)
+    "cores": "nova",
+    "ram": "nova",
+    "instances": "nova",
+    # Cinder (block storage): totals + per-volume-type keys (<metric>_<type>)
+    "gigabytes": "cinder",
+    "volumes": "cinder",
+    "snapshots": "cinder",
+    "gigabytes_nvme": "cinder",
+    "volumes_nvme": "cinder",
+    "snapshots_nvme": "cinder",
+    "gigabytes_standard": "cinder",
+    "volumes_standard": "cinder",
+    "snapshots_standard": "cinder",
+    # Swift (object storage)
+    "storage_cold": "swift",
+    # Waldur-only (no OpenStack quota target)
+    "gpu": "none",
+}
 
-
-def _cinder_keys_for_type(vol_type: str) -> set[str]:
-    """Return the Cinder per-volume-type quota key names."""
-    return {f"gigabytes_{vol_type}", f"volumes_{vol_type}", f"snapshots_{vol_type}"}
-
-
-def _all_cinder_keys() -> set[str]:
-    keys: set[str] = set()
-    for vt in CINDER_VOLUME_TYPES:
-        keys |= _cinder_keys_for_type(vt)
-    return keys
+_NOVA_KEYS = frozenset(k for k, s in QUOTA_SERVICE.items() if s == "nova")
+_CINDER_KEYS = frozenset(k for k, s in QUOTA_SERVICE.items() if s == "cinder")
+_SWIFT_KEYS = frozenset(k for k, s in QUOTA_SERVICE.items() if s == "swift")
 
 
 class OpenStackClient(BaseClient):
@@ -64,10 +86,14 @@ class OpenStackClient(BaseClient):
         self._conn = openstack.connect(**config.get_openstack_connect_kwargs())
         self._domain_id: str = self._resolve_domain_id()
         self._role_id: str = self._resolve_role_id()
+
         logger.info(
             "keystone.client.initialized",
             auth_url=config.auth_url,
             default_domain=config.default_domain,
+            nova_quota_keys=sorted(_NOVA_KEYS),
+            cinder_quota_keys=sorted(_CINDER_KEYS),
+            swift_quota_keys=sorted(_SWIFT_KEYS),
         )
 
     # ------------------------------------------------------------------
@@ -153,13 +179,40 @@ class OpenStackClient(BaseClient):
         project = self._find_project(name)
         if project is None:
             logger.warning(
-                "keystone.project.not_found", resource_backend_id=name, action="enable_toggle"
+                "keystone.project.not_found",
+                resource_backend_id=name,
+                action="enable_toggle",
             )
             return False
         self._conn.identity.update_project(project.id, enabled=enabled)
         logger.info(
-            "keystone.project.enabled_changed", resource_backend_id=name, enabled=enabled
+            "keystone.project.enabled_changed",
+            resource_backend_id=name,
+            enabled=enabled,
         )
+        return True
+
+    @retry_on_exception(max_attempts=3)
+    def set_project_description(self, name: str, description: str) -> bool:
+        """Update a project's description (name is left unchanged).
+
+        Args:
+            name: Project name (== resource backend ID).
+            description: New description text.
+
+        Returns:
+            True on success, False if the project was not found.
+        """
+        project = self._find_project(name)
+        if project is None:
+            logger.warning(
+                "keystone.project.not_found",
+                resource_backend_id=name,
+                action="set_description",
+            )
+            return False
+        self._conn.identity.update_project(project.id, description=description)
+        logger.info("keystone.project.description_set", resource_backend_id=name)
         return True
 
     def _tag_project(self, project_id: str, tag: str) -> None:
@@ -188,10 +241,14 @@ class OpenStackClient(BaseClient):
         if project is None:
             return f"Project '{name}' not found"
 
-        # 1. Revoke all member role assignments
+        # 1. Revoke all member role assignments.
+        # Use role_assignments(scope_project_id=...) to list EVERY assignment on
+        # the project. role_assignments_filter(project=...) is the *effective*
+        # filter and raises "Either group or user should be specified" without a
+        # user/group — mirror list_resource_users() which already does this.
         try:
             assignments = list(
-                self._conn.identity.role_assignments_filter(project=project.id)
+                self._conn.identity.role_assignments(scope_project_id=project.id)
             )
             for assignment in assignments:
                 user_id = getattr(assignment, "user", {})
@@ -312,7 +369,9 @@ class OpenStackClient(BaseClient):
             )
             logger.info("keystone.project.created", resource_backend_id=safe_name)
         except openstack.exceptions.ConflictException:
-            logger.debug("keystone.project.already_exists", resource_backend_id=safe_name)
+            logger.debug(
+                "keystone.project.already_exists", resource_backend_id=safe_name
+            )
         return safe_name
 
     @retry_on_exception(max_attempts=3)
@@ -344,14 +403,18 @@ class OpenStackClient(BaseClient):
     def set_resource_limits(
         self, resource_id: str, limits_dict: dict[str, int]
     ) -> Optional[str]:
-        """Set Nova + Cinder + Swift quotas for a project.
+        """Set quotas for a project, dispatching to the correct OpenStack service.
+
+        Each key is routed via the hardcoded :data:`QUOTA_SERVICE` table. Keys
+        mapped to ``"none"`` (Waldur-only) are silently skipped; keys absent
+        from the table are logged as a warning and dropped.
 
         Args:
             resource_id: Project name.
-            limits_dict: Flat dict of quota keys and values.
+            limits_dict: Flat dict of quota keys and values in backend-native units.
 
         Returns:
-            Status message or None.
+            None on success.
         """
         project = self._find_project(resource_id)
         if project is None:
@@ -359,11 +422,17 @@ class OpenStackClient(BaseClient):
                 f"Project '{resource_id}' not found for quota update"
             )
 
-        nova_quotas = {k: v for k, v in limits_dict.items() if k in NOVA_QUOTA_KEYS}
-        cinder_quotas = {
-            k: v for k, v in limits_dict.items() if k in _all_cinder_keys()
-        }
-        swift_value = limits_dict.get(SWIFT_QUOTA_KEY)
+        nova_quotas = {k: v for k, v in limits_dict.items() if k in _NOVA_KEYS}
+        cinder_quotas = {k: v for k, v in limits_dict.items() if k in _CINDER_KEYS}
+        swift_quotas = {k: v for k, v in limits_dict.items() if k in _SWIFT_KEYS}
+
+        unknown = set(limits_dict) - set(QUOTA_SERVICE)
+        if unknown:
+            logger.warning(
+                "quota.keys.unmapped",
+                keys=sorted(unknown),
+                resource_backend_id=resource_id,
+            )
 
         if nova_quotas:
             self._conn.compute.update_quota_set(project.id, **nova_quotas)
@@ -374,22 +443,28 @@ class OpenStackClient(BaseClient):
         if cinder_quotas:
             self._conn.block_storage.update_quota_set(project.id, **cinder_quotas)
             logger.debug(
-                "cinder.quota.set", resource_backend_id=resource_id, quotas=cinder_quotas
+                "cinder.quota.set",
+                resource_backend_id=resource_id,
+                quotas=cinder_quotas,
             )
 
-        if swift_value is not None:
+        for key, value in swift_quotas.items():
             try:
                 self._conn.object_store.set_account_metadata(
                     account=project.id,
-                    **{"x-account-meta-quota-bytes": str(swift_value)},
+                    **{"x-account-meta-quota-bytes": str(value)},
                 )
                 logger.debug(
-                    "swift.quota.set", resource_backend_id=resource_id, bytes=swift_value
+                    "swift.quota.set",
+                    resource_backend_id=resource_id,
+                    key=key,
+                    bytes=value,
                 )
             except Exception as exc:
                 logger.warning(
                     "swift.quota.set_failed",
                     resource_backend_id=resource_id,
+                    key=key,
                     error=str(exc),
                 )
 
@@ -397,48 +472,118 @@ class OpenStackClient(BaseClient):
 
     @retry_on_exception(max_attempts=3)
     def get_resource_limits(self, resource_id: str) -> dict[str, int]:
-        """Merge Nova + Cinder + Swift quotas into a single dict."""
+        """Read quotas from Nova + Cinder + Swift for all table-mapped keys.
+
+        Returns values in backend-native units (e.g. RAM in MB, Swift in
+        bytes). The backend filters this down to the components actually
+        configured for the offering before pushing to Waldur.
+
+        Args:
+            resource_id: Project name.
+
+        Returns:
+            Flat dict of quota key → value.
+        """
         project = self._find_project(resource_id)
         if project is None:
             return {}
 
         merged: dict[str, int] = {}
 
-        # Nova
         try:
             nova_qs = self._conn.compute.get_quota_set(project.id)
-            for key in NOVA_QUOTA_KEYS:
+            for key in _NOVA_KEYS:
                 val = getattr(nova_qs, key, None)
                 if val is not None:
                     merged[key] = val
         except Exception as exc:
             logger.warning(
-                "nova.quota.get_failed", resource_backend_id=resource_id, error=str(exc)
+                "nova.quota.get_failed",
+                resource_backend_id=resource_id,
+                error=str(exc),
             )
 
-        # Cinder (per volume type)
         try:
             cinder_qs = self._conn.block_storage.get_quota_set(project.id)
-            for key in _all_cinder_keys():
+            for key in _CINDER_KEYS:
                 val = getattr(cinder_qs, key, None)
                 if val is not None:
                     merged[key] = val
         except Exception as exc:
             logger.warning(
-                "cinder.quota.get_failed", resource_backend_id=resource_id, error=str(exc)
+                "cinder.quota.get_failed",
+                resource_backend_id=resource_id,
+                error=str(exc),
             )
 
-        # Swift
         try:
             meta = self._conn.object_store.get_account_metadata(account=project.id)
             quota_bytes = meta.get("x-account-meta-quota-bytes")
             if quota_bytes is not None:
-                merged[SWIFT_QUOTA_KEY] = int(quota_bytes)
+                for key in _SWIFT_KEYS:
+                    merged[key] = int(quota_bytes)
         except Exception as exc:
             logger.debug(
-                "swift.quota.get_skipped", resource_backend_id=resource_id, error=str(exc)
+                "swift.quota.get_skipped",
+                resource_backend_id=resource_id,
+                error=str(exc),
             )
 
+        return merged
+
+    @retry_on_exception(max_attempts=3)
+    def get_resource_usage(self, resource_id: str) -> dict[str, int]:
+        """Read point-in-time quota usage (``in_use``) from Nova + Cinder.
+
+        Uses ``get_quota_set(project, usage=True)``: openstacksdk fills the
+        resource's ``.usage`` attribute with a ``{quota_key: in_use}`` dict from
+        the ``/detail`` endpoint. Only keys known to :data:`QUOTA_SERVICE` are
+        kept. Values are in backend-native units (RAM in MB); the backend layer
+        converts to Waldur units.
+
+        Args:
+            resource_id: Project name.
+
+        Returns:
+            Flat dict ``{quota_key: in_use}``. Empty if the project is missing.
+        """
+        project = self._find_project(resource_id)
+        if project is None:
+            logger.warning(
+                "get_resource_usage.find_project.failed",
+                resource_backend_id=resource_id,
+            )
+            return {}
+
+        merged: dict[str, int] = {}
+
+        try:
+            nova_qs = self._conn.compute.get_quota_set(project.id, usage=True)
+            for key, value in (nova_qs.usage or {}).items():
+                if key in _NOVA_KEYS and value is not None:
+                    merged[key] = value
+        except Exception as exc:
+            logger.warning(
+                "nova.usage.get_failed",
+                resource_backend_id=resource_id,
+                error=str(exc),
+            )
+
+        try:
+            cinder_qs = self._conn.block_storage.get_quota_set(project.id, usage=True)
+            for key, value in (cinder_qs.usage or {}).items():
+                if key in _CINDER_KEYS and value is not None:
+                    merged[key] = value
+        except Exception as exc:
+            logger.warning(
+                "cinder.usage.get_failed",
+                resource_backend_id=resource_id,
+                error=str(exc),
+            )
+
+        logger.debug(
+            "openstack.usage.read", resource_backend_id=resource_id, usage=merged
+        )
         return merged
 
     def get_resource_user_limits(self, resource_id: str) -> dict[str, dict[str, int]]:
@@ -547,7 +692,7 @@ class OpenStackClient(BaseClient):
                 project=resource_id,
                 content=assignment_payload,
             )
-        
+
         for assignment in assignments:
             assignment_payload = (
                 assignment.to_dict()
@@ -603,7 +748,7 @@ class OpenStackClient(BaseClient):
                 remaining_count=len(remaining_assignments),
             )
             return f"Failed to revoke all roles from '{username}' in '{resource_id}' ({len(remaining_assignments)} remaining)"
-        
+
         logger.info("association_deleted", username=username, project=resource_id)
         return f"Revoked all roles from '{username}' in '{resource_id}'"
 
@@ -717,11 +862,73 @@ class OpenStackClient(BaseClient):
         """
         return self._conn.identity.find_user(name, domain_id=self._domain_id)
 
+    @retry_on_exception(max_attempts=3)
+    def get_cloudkitty_summary(
+        self,
+        project_id: str,
+        begin: str,
+        end: str,
+        groupby: tuple[str, ...] = ("type",),
+        api_version: str = "v2",
+    ) -> list[dict[str, Any]]:
+        """Query CloudKitty (the 'rating' service) ``/summary`` for one project.
+
+        Uses the authenticated openstacksdk session via the generic ``rating``
+        proxy, so no extra client or dependency is needed. CloudKitty is asked
+        for the per-project usage over ``[begin, end)`` grouped by resource
+        ``type`` (e.g. ``instance``, ``cpu``, ``memory``).
+
+        Args:
+            project_id: OpenStack project (tenant) UUID.
+            begin: Period start, ISO 8601 (e.g. ``2026-06-01T00:00:00``).
+            end: Period end, ISO 8601.
+            groupby: CloudKitty groupby attributes (defaults to ``("type",)``).
+            api_version: CloudKitty API version path segment (``"v2"``).
+
+        Returns:
+            List of row dicts; each row has the groupby fields (e.g. ``type``)
+            and a numeric ``qty``. Empty list if CloudKitty returns nothing.
+        """
+        params: list[tuple[str, str]] = [
+            ("filters", f"project_id:{project_id}"),
+            ("begin", begin),
+            ("end", end),
+            ("response_format", "object"),
+        ]
+        params.extend(("groupby", attr) for attr in groupby)
+
+        response = self._conn.rating.get(f"/{api_version}/summary", params=params)
+        payload = response.json() or {}
+        rows = payload.get("results", []) if isinstance(payload, dict) else []
+        logger.debug(
+            "cloudkitty.summary.fetched",
+            project_id=project_id,
+            begin=begin,
+            end=end,
+            rows=len(rows),
+        )
+        return rows
+
+    @retry_on_exception(max_attempts=3)
+    def get_flavor(self, flavor_ref: str) -> Optional[Any]:
+        """Resolve a Nova flavor by id or name.
+
+        Used by usage reporting to expand a CloudKitty flavor reference into its
+        compute specs (``vcpus``, ``ram`` in MB).
+
+        Args:
+            flavor_ref: Flavor id or name.
+
+        Returns:
+            The Nova flavor resource, or ``None`` if it no longer exists.
+        """
+        return self._conn.compute.find_flavor(flavor_ref, ignore_missing=True)
+
     # ------------------------------------------------------------------
     # Concrete BaseClient method — not applicable to OpenStack
     # ------------------------------------------------------------------
 
-    def create_linux_user_homedir(self, username: str, umask: str = "") -> str:
+    def create_linux_user_homedir(self, username: str, uupdatemask: str = "") -> str:
         """Not applicable to OpenStack."""
         raise NotImplementedError(
             "create_linux_user_homedir is not applicable to OpenStack"

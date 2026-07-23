@@ -66,6 +66,30 @@ class OpenStackConfig:
     # Soft-delete: if False, delete_resource decommissions instead of destroying
     hard_delete: bool = False
 
+    # Usage reporting master switch. When False, _get_usage_report returns {}.
+    reporting_enabled: bool = False
+
+    # Where usage comes from when reporting is enabled:
+    #   "nova_cinder" (default) -> point-in-time in_use read from Nova + Cinder
+    #       quota sets (get_quota_set(usage=True)). This is what the Waldur
+    #       "aggregate usage and limits" table expects ("X of Y used"), and it
+    #       covers every limit component (cores/ram/instances/storage).
+    #   "cloudkitty" -> time-integrated consumption via the rating service,
+    #       grouped by flavor (cores/ram only). Parked; kept for usage-based billing.
+    usage_source: str = "nova_cinder"
+
+    # --- CloudKitty (the OpenStack 'rating' service) settings; used only when
+    # usage_source == "cloudkitty". ---
+    cloudkitty_api_version: str = "v2"
+    # CloudKitty groupby field(s) identifying the flavor (e.g. ["flavor_id"]).
+    # If your CloudKitty also exposes vcpus/memory as groupby metadata, list them
+    # (e.g. ["flavor_id", "vcpus", "memory"]) to skip Nova flavor lookups.
+    # None falls back to UsageCollector.DEFAULT_FLAVOR_GROUPBY (["flavor_id"]).
+    cloudkitty_flavor_groupby: Optional[list[str]] = None
+    # CloudKitty memory unit (MB) per Waldur RAM unit (GB): RAM is divided by
+    # this before reporting (1024 = MB -> GB).
+    cloudkitty_memory_divisor: float = 1024.0
+
     # Retry settings
     max_retry_attempts: int = 2
     retry_delay_seconds: int = 5
@@ -190,4 +214,7 @@ class OpenStackConfig:
             "sync_user_emails": self.sync_user_emails,
             "user_enabled_by_default": self.user_enabled_by_default,
             "hard_delete": self.hard_delete,
+            "reporting_enabled": self.reporting_enabled,
+            "usage_source": self.usage_source,
+            "cloudkitty_api_version": self.cloudkitty_api_version,
         }

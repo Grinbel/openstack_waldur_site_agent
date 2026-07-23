@@ -1,6 +1,5 @@
 # Environment variables
 *.md
-ARCHITECTURE.md
 *.env
 
 # Python
@@ -58,7 +57,7 @@ logs/
 
 # Sensitive configuration files (contain real credentials/tokens)
 test.env
-test-config.yaml
+#test-config.yaml
 test-config-final.yaml
 *.secret
 credentials.json
